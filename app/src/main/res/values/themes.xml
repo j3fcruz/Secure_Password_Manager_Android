@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- AppCompat parent: androidx.biometric's fallback dialog on Android 8.x needs AppCompat theme attributes. -->
+    <style name="Theme.Phspm" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:statusBarColor">#0B3D91</item>
+    </style>
+</resources>

@@ -1,0 +1,8 @@
+Authoring sandbox, 2026-11-16
+JDK:            openjdk version "21.0.12.1" 2026-08-18 (JRE only, no javac)
+Gradle:         not installed; services.gradle.org unreachable (wrapper files fetched from github.com/gradle/gradle tag v8.9.0)
+Android SDK:    not installed; dl.google.com and maven.google.com unreachable
+Maven Central:  unreachable
+Reachable:      github.com, pypi.org, npm
+Consequence:    no Gradle task could run here; no APK was built; no instrumentation test was run.
+gradle-wrapper.jar sha256: 498495120a03b9a6ab5d155f5de3c8f0d986a449153702fb80fc80e134484f17

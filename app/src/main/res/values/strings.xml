@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PHSPM</string>
+    <string name="app_full_name">PatronHubDevs Secured Password Manager</string>
+    <string name="autofill_service_label">PatronHubDevs Secured Password Manager</string>
+    <string name="autofill_prompt">Fill from PHSPM vault</string>
+    <string name="autofill_save_unsupported">Saving new logins from autofill is not supported. Add the credential in PHSPM.</string>
+</resources>
