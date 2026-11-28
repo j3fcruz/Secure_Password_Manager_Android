@@ -5,4 +5,5 @@
     <string name="autofill_service_label">PatronHubDevs Secured Password Manager</string>
     <string name="autofill_prompt">Fill from PHSPM vault</string>
     <string name="autofill_save_unsupported">Saving new logins from autofill is not supported. Add the credential in PHSPM.</string>
+    <string name="login_title">Secured Password Manager</string>
 </resources>

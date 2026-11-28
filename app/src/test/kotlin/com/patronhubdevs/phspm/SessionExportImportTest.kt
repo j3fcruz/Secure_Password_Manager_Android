@@ -261,4 +261,100 @@ class SessionExportImportTest {
         assertEquals(setOf(b.localId), env.dao.rows.keys)
         s.unlockWithPassword(env.dao.rows.getValue(b.localId), password); assertEquals(4, entries(s).size)
     }
+
+    /**
+     * Documents the ordering behind the first-run redirect: the new vault is in the registry (so the vault list is
+     * no longer empty) while the session is still locked. UI must not decide visibility from these two facts.
+     */
+    @Test fun registrationIsVisibleBeforeTheImportedVaultIsOpen() = withEnv { env ->
+        val src = env.session()
+        val r = src.createVault("Source", password, kdf); addCredentials(src, 1)
+        val out = env.destination("s.phvault"); src.exportVault(r.localId, env.target(out), out.name)
+        val fresh = Env()
+        try {
+            var stateAtRegistration: SessionState? = null
+            var watchedSession: VaultSession? = null
+            val dao = object : VaultDao by fresh.dao {
+                override suspend fun upsert(record: VaultRecord) { stateAtRegistration = watchedSession?.state?.value; fresh.dao.upsert(record) }
+            }
+            val watched = VaultSession(VaultFileStore(fresh.vaults, PhvLimits()), dao, PhvLimits())
+            watchedSession = watched
+            watched.importVault(out.readBytes(), password, out.name)
+            assertTrue("the vault list changes while the session is still locked", stateAtRegistration is SessionState.Locked)
+            assertTrue(watched.state.value is SessionState.Unlocked)
+        } finally { fresh.dir.deleteRecursively() }
+    }
+
+    // ---------------------------------------------------------------- key files and KeePass
+
+    private val keyFile = com.patronhubdevs.phv.crypto.KeePassKeyFile.generate()
+    private val kf get() = com.patronhubdevs.phv.crypto.KeePassKeyFile.key(keyFile)
+
+    @Test fun keyFileVaultNeedsBothPasswordAndKeyFileEverywhere() = withEnv { env ->
+        val s = env.session()
+        val record = s.createVault("Keyed", password, kdf, kf, "content://test/keyed.keyx")
+        assertTrue(record.requiresKeyFile)
+        addCredentials(s, 2)
+        s.lock()
+        expect<PhvException.KeyFileRequired> { s.unlockWithPassword(env.dao.rows.getValue(record.localId), password) }
+        val wrongKey = com.patronhubdevs.phv.crypto.KeePassKeyFile.key(com.patronhubdevs.phv.crypto.KeePassKeyFile.generate())
+        expect<PhvException.WrongPasswordOrCorruptKeySlot> { s.unlockWithPassword(env.dao.rows.getValue(record.localId), password, wrongKey) }
+        s.unlockWithPassword(env.dao.rows.getValue(record.localId), password, kf)
+        assertEquals(2, entries(s).size)
+
+        val out = env.destination("keyed.phvault")
+        assertEquals(2, s.exportVault(record.localId, env.target(out), out.name).entries)
+        s.lock()
+        expect<PhvException.KeyFileRequired> { s.importVault(out.readBytes(), password, out.name) }
+        assertEquals(1, env.dao.rows.size)                               // failed import registered nothing
+        val imported = s.importVault(out.readBytes(), password, out.name, kf, "content://test/keyed.keyx")
+        assertTrue(imported.requiresKeyFile)
+        assertEquals(2, entries(s).size)
+
+        // Password change keeps the key-file requirement.
+        s.changeMasterPassword(password, "TEST-ONLY new password".toCharArray(), kdf, kf)
+        s.lock()
+        expect<PhvException.KeyFileRequired> { s.unlockWithPassword(env.dao.rows.getValue(imported.localId), "TEST-ONLY new password".toCharArray()) }
+        s.unlockWithPassword(env.dao.rows.getValue(imported.localId), "TEST-ONLY new password".toCharArray(), kf)
+        assertEquals(2, entries(s).size)
+    }
+
+    @Test fun keePassDatabaseImportsAsANewVaultWithTheSameCredentials() = withEnv { env ->
+        var doc = com.patronhubdevs.phspm.data.VaultOps.newVault("From KeePass", 1, 1_000L)
+        for (i in 1..4) doc = com.patronhubdevs.phspm.data.VaultOps.upsertEntry(doc, cred(i), 2_000L + i)
+        val composite = com.patronhubdevs.phv.crypto.KeePassKeyFile.kdbxCompositeKey(password, kf)
+        val kdbx = com.patronhubdevs.phspm.data.KdbxConverter.write(doc, composite, com.patronhubdevs.phv.kdbx.KdbxArgon2(19_456, 2, 1))
+
+        val s = env.session()
+        expect<com.patronhubdevs.phv.kdbx.KdbxException.WrongCredentials> { s.importKdbx(kdbx, password, null, kdf, "db.kdbx", null) }
+        assertTrue(env.dao.rows.isEmpty())
+        val report = s.importKdbx(kdbx, password, kf, kdf, "db.kdbx", "content://test/db.keyx")
+        assertEquals("KDBX 4.0", report.sourceFormat)
+        assertTrue(report.record.requiresKeyFile)
+        assertEquals(doc.entries.map { it.password }.toSet(), entries(s).map { it.password }.toSet())
+
+        val restarted = env.session()
+        restarted.unlockWithPassword(env.dao.rows.getValue(report.record.localId), password, kf)
+        assertEquals(4, entries(restarted).size)
+    }
+
+    @Test fun keePassExportOpensWithTheSamePasswordAndKeyFile() = withEnv { env ->
+        val s = env.session()
+        val record = s.createVault("Keyed", password, kdf, kf)
+        addCredentials(s, 3)
+        val out = env.destination("Keyed.kdbx")
+        val report = s.exportKdbx(record.localId, password, kf, kdf, env.target(out), out.name)
+        assertEquals(3, report.entries)
+        val composite = com.patronhubdevs.phv.crypto.KeePassKeyFile.kdbxCompositeKey(password, kf)
+        val back = com.patronhubdevs.phspm.data.KdbxConverter.read(out.readBytes(), composite).document
+        assertEquals(entries(s).map { it.password }.toSet(), back.entries.map { it.password }.toSet())
+        assertFalse(String(out.readBytes(), Charsets.ISO_8859_1).contains("TEST-pw-1"))
+
+        val wrong = env.destination("wrong.kdbx")
+        expect<ExportFailedException> { s.exportKdbx(record.localId, "wrong".toCharArray(), kf, kdf, env.target(wrong), wrong.name) }
+        assertFalse("no unusable file left behind", wrong.exists())
+        val noKey = env.destination("nokey.kdbx")
+        expect<ExportFailedException> { s.exportKdbx(record.localId, password, null, kdf, env.target(noKey), noKey.name) }
+        assertFalse(noKey.exists())
+    }
 }

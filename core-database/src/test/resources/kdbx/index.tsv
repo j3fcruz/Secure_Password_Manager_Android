@@ -1,0 +1,8 @@
+test3.kdbx	test3.key	3.1	15	0	7
+test4.kdbx	test4.key	4.0	15	0	7
+test4_aes.kdbx	test4.key	4.0	2	0	7
+test4_aeskdf.kdbx	test4.key	4.0	2	0	7
+test4_argon2id.kdbx		4.0	0	0	1
+test4_chacha20.kdbx	test4.key	4.0	2	0	7
+test4_hex.kdbx	test4_hex.key	4.0	3	0	7
+test4_keyx.kdbx	test4_keyx.keyx	4.0	1	0	1

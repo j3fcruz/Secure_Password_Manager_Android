@@ -26,6 +26,11 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +50,8 @@ import com.patronhubdevs.phspm.security.SessionState
 import com.patronhubdevs.phspm.storage.ThemeMode
 import com.patronhubdevs.phspm.storage.VaultRecord
 import com.patronhubdevs.phspm.ui.Gap
+import com.patronhubdevs.phspm.ui.ImportState
+import com.patronhubdevs.phspm.ui.KeyFileSection
 import com.patronhubdevs.phspm.ui.LabeledValue
 import com.patronhubdevs.phspm.ui.PlainField
 import com.patronhubdevs.phspm.ui.Routes
@@ -133,15 +140,18 @@ fun GeneratorScreen(viewModel: MainViewModel, onBack: () -> Unit) {
 
 /** UI for the single import workflow ([MainViewModel.importPicked]). The picker is owned by PhspmRoot. */
 @Composable
-fun ImportVaultScreen(viewModel: MainViewModel, onPickFile: () -> Unit, onBack: () -> Unit, onImported: () -> Unit) {
-    val busy by viewModel.busy.collectAsState()
+fun ImportVaultScreen(viewModel: MainViewModel, onPickFile: () -> Unit, onChooseKeyFile: () -> Unit, onBack: () -> Unit) {
+    val keyFiles by viewModel.keyFiles.collectAsState()
+    val keyFile = keyFiles[MainViewModel.KeyFilePurpose.IMPORT]
+    val importState by viewModel.importState.collectAsState()
+    val busy = importState is ImportState.Running
     val picked by viewModel.pendingImport.collectAsState()
     val context = LocalContext.current
     var password by remember { mutableStateOf("") }
     Screen(title = "Import vault", onBack = onBack, busy = busy) {
-        Text("Choose an encrypted .phvault file and enter its master password. The file is fully verified before anything is stored, and it is added as a new vault: no existing vault is replaced or merged.")
+        Text("Choose a PHSPM vault (.phvault) or a KeePass database (.kdbx) and enter its master password. The file is fully verified before anything is stored, and it is added as a new vault: no existing vault is replaced or merged.")
         OutlinedButton(onClick = onPickFile, modifier = Modifier.fillMaxWidth()) {
-            Text(if (picked == null) "Choose .phvault file" else "Choose a different file")
+            Text(if (picked == null) "Choose .phvault or .kdbx file" else "Choose a different file")
         }
         picked?.let { file ->
             val details = remember(file.uri) { describeDocument(context, file.uri) }
@@ -151,23 +161,37 @@ fun ImportVaultScreen(viewModel: MainViewModel, onPickFile: () -> Unit, onBack: 
             }
         }
         SecretField(password, { password = it }, "Master password of that vault")
+        KeyFileSection(
+            picked = keyFile,
+            title = "Key file (only if the vault uses one)",
+            explanation = "KeePass key files (.keyx, .key) and PHSPM key files are accepted.",
+            onChoose = onChooseKeyFile,
+            onClear = { viewModel.clearKeyFile(MainViewModel.KeyFilePurpose.IMPORT) },
+        )
         Button(
-            enabled = !busy && picked != null && password.isNotEmpty(),
+            enabled = !busy && picked != null && (password.isNotEmpty() || keyFile != null),
             modifier = Modifier.fillMaxWidth(),
             onClick = {
                 val chars = password.toCharArray()
                 password = ""
-                viewModel.importPicked(chars, onImported)
+                viewModel.importPicked(chars)
             },
         ) { Text(if (busy) "Verifying and importing…" else "Import") }
-        Text("Only PHV files are supported. KeePass/KDBX and plaintext formats are intentionally not supported.", style = MaterialTheme.typography.bodySmall)
+        Text("Supported: PHSPM .phvault and KeePass KDBX 3.1 / 4.x (AES-256 or ChaCha20). A KeePass database becomes a new PHSPM vault with the same master password and key file. KeePass's recycle bin is not imported. Plaintext formats are not supported.", style = MaterialTheme.typography.bodySmall)
     }
 }
 
 /** [onExport] receives the suggested file name and opens the system "create document" screen. */
 @Composable
-fun ExportVaultScreen(viewModel: MainViewModel, session: SessionState.Unlocked, onBack: () -> Unit, onExport: (String) -> Unit) {
+fun ExportVaultScreen(
+    viewModel: MainViewModel,
+    session: SessionState.Unlocked,
+    onBack: () -> Unit,
+    onExport: (String) -> Unit,
+    onExportKdbx: (String, CharArray) -> Unit,
+) {
     val busy by viewModel.busy.collectAsState()
+    var kdbxPassword by remember { mutableStateOf("") }
     val safeName = session.record.name.replace(Regex("[^A-Za-z0-9 _.-]"), "_").trim().ifEmpty { "vault" }
     Screen(title = "Export vault", onBack = onBack, busy = busy) {
         Text("Exports an exact copy of the encrypted vault file. The copy can only be opened with this vault's master password, on this or any other device running PHSPM.")
@@ -177,8 +201,31 @@ fun ExportVaultScreen(viewModel: MainViewModel, session: SessionState.Unlocked, 
             Text("• After writing, the copy is read back and compared with the vault. If that fails, the partial file is removed and the export is reported as failed.")
             Text("• Biometric unlock is device-bound and is not part of the exported file.")
         }
+        if (session.record.requiresKeyFile) {
+            SectionCard("Key file") {
+                Text("This vault requires its key file. The key file is NOT inside the export: keep your own copy of it, stored separately from the exported vault. Without it, the export cannot be opened.", color = MaterialTheme.colorScheme.error)
+            }
+        }
         Button(enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = { onExport("$safeName.phvault") }) {
-            Text(if (busy) "Exporting…" else "Choose location and export")
+            Text(if (busy) "Exporting…" else "Export PHSPM vault (.phvault)")
+        }
+        SectionCard("Export for KeePass (.kdbx)") {
+            Text(
+                "Writes a KeePass KDBX 4.0 database (AES-256, Argon2id) that opens in KeePass, KeePassXC and KeePassDX with this vault's master password" +
+                    (if (session.record.requiresKeyFile) " and the same key file." else ".") +
+                    " Confirm the master password to continue.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            SecretField(kdbxPassword, { kdbxPassword = it }, "Master password")
+            Button(
+                enabled = !busy && kdbxPassword.isNotEmpty(),
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    val chars = kdbxPassword.toCharArray()
+                    kdbxPassword = ""
+                    onExportKdbx("$safeName.kdbx", chars)
+                },
+            ) { Text("Export KeePass database (.kdbx)") }
         }
     }
 }
@@ -216,10 +263,20 @@ private fun autofillEnabled(context: Context): Boolean =
     context.getSystemService(AutofillManager::class.java)?.hasEnabledAutofillServices() == true
 
 @Composable
-fun AutofillSetupScreen(onBack: () -> Unit) {
+fun AutofillSetupScreen(onBack: () -> Unit, onExternalStarted: () -> Unit = {}, onExternalFinished: () -> Unit = {}) {
     val context = LocalContext.current
     var enabled by remember { mutableStateOf(autofillEnabled(context)) }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { enabled = autofillEnabled(context) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        onExternalFinished()
+        enabled = autofillEnabled(context)
+    }
+    // The user may change the service in system settings by any route; re-check whenever this screen returns.
+    val lifecycleOwner = context as? LifecycleOwner
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) enabled = autofillEnabled(context) }
+        lifecycleOwner?.lifecycle?.addObserver(observer)
+        onDispose { lifecycleOwner?.lifecycle?.removeObserver(observer) }
+    }
     Screen(title = "Autofill setup", onBack = onBack) {
         SectionCard("Status") {
             Text(
@@ -228,8 +285,10 @@ fun AutofillSetupScreen(onBack: () -> Unit) {
             )
             Button(onClick = {
                 try {
+                    onExternalStarted()
                     launcher.launch(Intent(SystemSettings.ACTION_REQUEST_SET_AUTOFILL_SERVICE, Uri.parse("package:${context.packageName}")))
                 } catch (e: Exception) {
+                    onExternalFinished()
                     try {
                         context.startActivity(Intent(SystemSettings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     } catch (ignored: Exception) {
@@ -245,7 +304,12 @@ fun AutofillSetupScreen(onBack: () -> Unit) {
         SectionCard("Matching rules") {
             Text("• Websites are matched by the URL saved in the credential, in browsers PHSPM recognises.")
             Text("• Apps are matched by the Android app id saved in the credential. The first time, pick the credential manually and choose to remember the app.")
+            Text("• Pages opened over plain http are never matched automatically, and a warning is shown if you choose to fill anyway.")
+            Text("• An app that only claims to show a website is not trusted for that website; only its own app id is used.")
             Text("• If nothing matches you can still search the vault; the app or site you are filling into is shown so you can check it.")
+        }
+        SectionCard("Chrome and other browsers") {
+            Text("Chrome only uses a third-party service when it is allowed: Chrome › Settings › Autofill services › choose \"Autofill using another service\" (restart Chrome afterwards). Firefox, Brave, Edge and Samsung Internet work once PHSPM is the active service.")
         }
         Text("On some devices (including MIUI/HyperOS) the autofill setting is under Settings › Additional settings › Languages & input › Autofill service.", style = MaterialTheme.typography.bodySmall)
     }
@@ -274,19 +338,23 @@ fun SecuritySettingsScreen(viewModel: MainViewModel, session: SessionState.Unloc
                 listOf(10 to "After 10 seconds", 30 to "After 30 seconds", 60 to "After 1 minute", 120 to "After 2 minutes"),
                 settings.clipboardClearSeconds,
             ) { v -> viewModel.updateSettings { it.copy(clipboardClearSeconds = v) } }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(checked = settings.clipboardHideFromHistory, onCheckedChange = { v -> viewModel.updateSettings { it.copy(clipboardHideFromHistory = v) } })
+                Text("  Hide copied secrets from clipboard history", style = MaterialTheme.typography.bodyMedium)
+            }
+            Text(
+                "On: pasting works, but Android 13+ keyboards and clipboard managers do not list the copied secret (they show an empty clipboard). Off: it also appears in clipboard history, where other apps with access may read it until it is cleared.",
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
         SectionCard("Biometric unlock") {
             Text("Stores a copy of this vault's key on this device, protected by a hardware-backed key that only a strong biometric can use. Your master password always still works, and is required after you change your fingerprints or face.", style = MaterialTheme.typography.bodySmall)
-            if (session.record.biometricEnabled) {
-                OutlinedButton(enabled = !busy, onClick = { viewModel.disableBiometrics() }) { Text("Turn off biometric unlock") }
-            } else if (viewModel.biometricsAvailable) {
-                Button(enabled = !busy, onClick = { context.findFragmentActivity()?.let { viewModel.enableBiometrics(it) } }) { Text("Enable biometric unlock") }
-            } else {
-                Text("No strong (class 3) biometric is enrolled on this device.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+            BiometricControls(viewModel, session.record)
         }
+        PinSetupCard(viewModel, session)
+        BackupCodesCard(viewModel, session)
         SectionCard("Change master password") {
-            Text("Re-encrypts the vault with a new key, salt and freshly measured Argon2id settings. Biometric unlock is turned off and can be enabled again afterwards. Older exported copies still open with the old password.", style = MaterialTheme.typography.bodySmall)
+            Text("Re-encrypts the vault with a new key, salt and freshly measured Argon2id settings. Biometric and PIN unlock are turned off and can be enabled again afterwards. Older exported copies still open with the old password.", style = MaterialTheme.typography.bodySmall)
             SecretField(current, { current = it }, "Current master password")
             SecretField(new, { new = it }, "New master password")
             if (new.isNotEmpty()) StrengthMeter(new)
@@ -359,33 +427,5 @@ fun AppSettingsScreen(viewModel: MainViewModel, session: SessionState.Unlocked, 
             confirmButton = { TextButton(onClick = { removing = null; viewModel.removeVault(v) {} }) { Text("Remove vault") } },
             dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
         )
-    }
-}
-
-@Composable
-fun AboutScreen(onBack: () -> Unit) {
-    Screen(title = "About", onBack = onBack) {
-        SectionCard("PatronHubDevs Secured Password Manager") {
-            Text("Version 1.0.0 · PHSPM")
-            Text("Vault format: PatronHubDevs Vault (PHV) version 1, file extension .phvault")
-            Text("Offline only: the app requests no internet permission and contains no advertising, analytics or telemetry code.")
-        }
-        SectionCard("Cryptography") {
-            Text("• Argon2id (version 1.3) derives the key-encryption key from the master password")
-            Text("• AES-256-GCM encrypts the vault and authenticates the whole file header")
-            Text("• HKDF-SHA-256 separates keys by purpose")
-            Text("The PHV file format is PatronHubDevs' own; the algorithms are public standards, implemented by Bouncy Castle and the Android platform.")
-        }
-        SectionCard("What this app cannot protect against") {
-            Text("• A weak or reused master password")
-            Text("• Malware, a rooted or otherwise compromised device, or someone using the phone while the vault is unlocked")
-            Text("• Secrets remaining in device memory for some time after locking: Android does not allow apps to guarantee that memory is erased")
-            Text("• Copies of deleted data remaining on flash storage or in older exported files")
-            Text("• A forgotten master password: there is no reset and no recovery")
-            Text("This app has not been independently audited and holds no security certification.", color = MaterialTheme.colorScheme.error)
-        }
-        SectionCard("Third-party components") {
-            Text("Bouncy Castle (MIT-style licence) · AndroidX and Jetpack Compose (Apache 2.0) · Kotlin (Apache 2.0) · EFF large word list (CC BY 3.0 US)")
-        }
     }
 }

@@ -272,3 +272,31 @@ class ExportImportRoundTripTest {
         } finally { dir.deleteRecursively() }
     }
 }
+
+class AutofillRulesTest {
+    @Test fun nonWebFormsAreMatchedByAppId() {
+        assertEquals(AutofillRules.WebTrust.NOT_WEB, AutofillRules.classify("com.example.app", null, null))
+        assertEquals(AutofillRules.WebTrust.NOT_WEB, AutofillRules.classify("com.android.chrome", "  ", "https"))
+    }
+
+    @Test fun trustedBrowserOverHttpsIsTrusted() {
+        assertEquals(AutofillRules.WebTrust.TRUSTED_SECURE, AutofillRules.classify("com.android.chrome", "bank.com", "https"))
+        assertEquals(AutofillRules.WebTrust.TRUSTED_SECURE, AutofillRules.classify("org.mozilla.firefox", "bank.com", null)) // scheme unknown
+    }
+
+    @Test fun plainHttpPagesAreNeverTrustedForAutomaticSuggestions() {
+        assertEquals(AutofillRules.WebTrust.TRUSTED_INSECURE, AutofillRules.classify("com.android.chrome", "bank.com", "http"))
+        assertEquals(AutofillRules.WebTrust.TRUSTED_INSECURE, AutofillRules.classify("com.android.chrome", "bank.com", " HTTP "))
+    }
+
+    @Test fun otherAppsCannotVouchForADomain() {
+        assertEquals(AutofillRules.WebTrust.UNVERIFIED, AutofillRules.classify("com.evil.app", "bank.com", "https"))
+        assertEquals(AutofillRules.WebTrust.UNVERIFIED, AutofillRules.classify("com.evil.app", "bank.com", "http"))
+    }
+
+    @Test fun trustedListHasNoLookAlikes() {
+        assertTrue("com.android.chrome" in AutofillRules.TRUSTED_BROWSERS)
+        assertTrue("com.android.chrome.evil" !in AutofillRules.TRUSTED_BROWSERS)
+        assertTrue(AutofillRules.TRUSTED_BROWSERS.all { it == it.lowercase() && !it.contains(' ') })
+    }
+}

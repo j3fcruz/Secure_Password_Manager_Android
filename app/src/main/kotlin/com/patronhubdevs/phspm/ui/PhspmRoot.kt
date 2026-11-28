@@ -3,7 +3,19 @@ package com.patronhubdevs.phspm.ui
 import android.content.ActivityNotFoundException
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
@@ -28,6 +40,9 @@ import androidx.navigation.compose.rememberNavController
 import com.patronhubdevs.phspm.MainViewModel
 import com.patronhubdevs.phspm.security.SessionState
 import com.patronhubdevs.phspm.ui.screens.AboutScreen
+import com.patronhubdevs.phspm.ui.screens.BackupCodesScreen
+import com.patronhubdevs.phspm.ui.screens.ForgotPasswordScreen
+import com.patronhubdevs.phspm.ui.screens.QuickUnlockSetupScreen
 import com.patronhubdevs.phspm.ui.screens.AppSettingsScreen
 import com.patronhubdevs.phspm.ui.screens.AutofillSetupScreen
 import com.patronhubdevs.phspm.ui.screens.CreateVaultScreen
@@ -64,10 +79,18 @@ object Routes {
     const val SECURITY = "security"
     const val SETTINGS = "settings"
     const val ABOUT = "about"
+    const val QUICK_SETUP = "quick_setup"
+    const val RECOVER = "recover"
 
     fun list(filter: String) = "list/$filter"
     fun details(id: String) = "details/$id"
     fun edit(id: String) = "edit/$id"
+}
+
+/** First run after vault creation: register PIN / biometrics before the vault is used. */
+private fun NavHostController.toQuickSetup() = navigate(Routes.QUICK_SETUP) {
+    popUpTo(Routes.START) { inclusive = false }
+    launchSingleTop = true
 }
 
 private fun NavHostController.toDashboard() = navigate(Routes.DASHBOARD) {
@@ -81,14 +104,18 @@ fun PhspmRoot(viewModel: MainViewModel) {
     val session by viewModel.session.collectAsState()
     val vaults by viewModel.vaults.collectAsState()
     val message by viewModel.message.collectAsState()
+    val importState by viewModel.importState.collectAsState()
     val nav = rememberNavController()
     val snackbar = remember { SnackbarHostState() }
     var pendingVaultName by remember { mutableStateOf("") }
+    var pendingRecoverId by remember { mutableStateOf("") }
+    val freshBackupCodes by viewModel.freshBackupCodes.collectAsState()
 
     // Registered here, in the composable that lives as long as the activity, and not in the export screen:
     // if the vault locks while the system picker is open the export screen is removed, and a launcher owned by
     // it would drop the result, leaving an empty file at the destination.
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        viewModel.externalTaskFinished()
         viewModel.finishExport(uri)
     }
 
@@ -96,14 +123,41 @@ fun PhspmRoot(viewModel: MainViewModel) {
     // launcher: when the vault locked while the picker was open (screen off, inactivity, "lock when leaving the
     // app"), that screen was removed from the back stack and the chosen file was dropped.
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        viewModel.externalTaskFinished()
         viewModel.onImportFilePicked(uri)
     }
     val pickImportFile = {
         try {
+            viewModel.externalTaskStarted()
             importLauncher.launch(arrayOf("*/*"))
         } catch (e: ActivityNotFoundException) {
+            viewModel.externalTaskFinished()
             viewModel.importPickerUnavailable()
         }
+    }
+
+    // Key files: one chooser and one creator for every screen that needs a key file.
+    val keyFileOpenLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        viewModel.externalTaskFinished()
+        viewModel.onKeyFilePicked(uri)
+    }
+    val keyFileCreateLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        viewModel.externalTaskFinished()
+        viewModel.onKeyFileCreated(uri)
+    }
+    val chooseKeyFile = { purpose: MainViewModel.KeyFilePurpose ->
+        viewModel.requestKeyFile(purpose)
+        viewModel.externalTaskStarted()
+        try { keyFileOpenLauncher.launch(arrayOf("*/*")) } catch (e: ActivityNotFoundException) { viewModel.externalTaskFinished(); viewModel.keyFilePickerUnavailable() }
+    }
+    val createKeyFile = { purpose: MainViewModel.KeyFilePurpose, suggested: String ->
+        viewModel.requestKeyFile(purpose)
+        viewModel.externalTaskStarted()
+        try { keyFileCreateLauncher.launch(suggested) } catch (e: ActivityNotFoundException) { viewModel.externalTaskFinished(); viewModel.keyFilePickerUnavailable() }
+    }
+    val kdbxExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        viewModel.externalTaskFinished()
+        viewModel.finishKdbxExport(uri)
     }
 
     // Whenever the vault locks, every screen that showed vault content is removed from the back stack.
@@ -136,7 +190,8 @@ fun PhspmRoot(viewModel: MainViewModel) {
                                 viewModel = viewModel,
                                 vaults = list,
                                 onUnlocked = { nav.toDashboard() },
-                                onCreate = { nav.navigate(Routes.CREATE_VAULT) },
+                                onChooseKeyFile = { chooseKeyFile(MainViewModel.KeyFilePurpose.UNLOCK) },
+                                onForgot = { id -> pendingRecoverId = id; nav.navigate(Routes.RECOVER) },
                             )
                         }
                     }
@@ -147,15 +202,39 @@ fun PhspmRoot(viewModel: MainViewModel) {
                         )
                     }
                     composable(Routes.MASTER_PASSWORD) {
-                        MasterPasswordSetupScreen(viewModel, pendingVaultName, onBack = { nav.popBackStack() }, onCreated = { nav.toDashboard() })
+                        MasterPasswordSetupScreen(
+                            viewModel, pendingVaultName, onBack = { nav.popBackStack() }, onCreated = { nav.toQuickSetup() },
+                            onChooseKeyFile = { chooseKeyFile(MainViewModel.KeyFilePurpose.CREATE) },
+                            onCreateKeyFile = { createKeyFile(MainViewModel.KeyFilePurpose.CREATE, pendingVaultName.ifBlank { "vault" } + ".keyx") },
+                        )
                     }
                     // Reachable from the first-run welcome screen (no vault registered) or from Settings › Vault management.
+                    // Entry is restricted where it is offered (welcome screen with no vault, Settings while unlocked). There is
+                    // deliberately no condition here: a condition on the vault list made this screen vanish halfway through
+                    // a first-run import, because the new vault is registered a moment before it is opened.
                     composable(Routes.IMPORT) {
-                        if (session is SessionState.Unlocked || vaults?.isEmpty() == true) {
-                            ImportVaultScreen(viewModel, onPickFile = pickImportFile, onBack = { nav.popBackStack() }, onImported = { nav.toDashboard() })
-                        }
+                        ImportVaultScreen(
+                            viewModel, onPickFile = pickImportFile, onChooseKeyFile = { chooseKeyFile(MainViewModel.KeyFilePurpose.IMPORT) },
+                            onBack = {
+                                viewModel.clearPendingImport()
+                                viewModel.clearKeyFile(MainViewModel.KeyFilePurpose.IMPORT)
+                                nav.popBackStack()
+                            },
+                        )
                     }
-                    composable(Routes.ABOUT) { AboutScreen(onBack = { nav.popBackStack() }) }
+                    composable(Routes.ABOUT) {
+                        AboutScreen(
+                            onBack = { nav.popBackStack() },
+                            onExternalStarted = { viewModel.externalTaskStarted() },
+                            onExternalFinished = { viewModel.externalTaskFinished() },
+                        )
+                    }
+                    composable(Routes.RECOVER) {
+                        ForgotPasswordScreen(viewModel, pendingRecoverId, onBack = { nav.popBackStack() }, onRecovered = { nav.toDashboard() })
+                    }
+                    composable(Routes.QUICK_SETUP) {
+                        (session as? SessionState.Unlocked)?.let { QuickUnlockSetupScreen(viewModel, it, onDone = { nav.toDashboard() }) }
+                    }
 
                     // Everything below needs an unlocked vault; `unlocked` is null for the instant before the pop.
                     composable(Routes.DASHBOARD) {
@@ -185,17 +264,32 @@ fun PhspmRoot(viewModel: MainViewModel) {
                     }
                     composable(Routes.EXPORT) {
                         (session as? SessionState.Unlocked)?.let { unlocked ->
-                            ExportVaultScreen(viewModel, unlocked, onBack = { nav.popBackStack() }, onExport = { fileName ->
+                            ExportVaultScreen(viewModel, unlocked, onBack = { nav.popBackStack() }, onExportKdbx = { fileName, password ->
+                                viewModel.beginKdbxExport(unlocked.record.localId, password)
+                                viewModel.externalTaskStarted()
+                                try {
+                                    kdbxExportLauncher.launch(fileName)
+                                } catch (e: ActivityNotFoundException) {
+                                    viewModel.externalTaskFinished()
+                                    viewModel.kdbxExportUnavailable()
+                                }
+                            }, onExport = { fileName ->
                                 viewModel.beginExport(unlocked.record.localId)
+                                viewModel.externalTaskStarted()
                                 try {
                                     exportLauncher.launch(fileName)
                                 } catch (e: ActivityNotFoundException) {
+                                    viewModel.externalTaskFinished()
                                     viewModel.exportUnavailable()
                                 }
                             })
                         }
                     }
-                    composable(Routes.AUTOFILL) { AutofillSetupScreen(onBack = { nav.popBackStack() }) }
+                    composable(Routes.AUTOFILL) { AutofillSetupScreen(
+                            onBack = { nav.popBackStack() },
+                            onExternalStarted = { viewModel.externalTaskStarted() },
+                            onExternalFinished = { viewModel.externalTaskFinished() },
+                        ) }
                     composable(Routes.SECURITY) {
                         (session as? SessionState.Unlocked)?.let { SecuritySettingsScreen(viewModel, it, onBack = { nav.popBackStack() }) }
                     }
@@ -203,8 +297,70 @@ fun PhspmRoot(viewModel: MainViewModel) {
                         (session as? SessionState.Unlocked)?.let { AppSettingsScreen(viewModel, it, nav) }
                     }
                 }
+                ImportStatusDialogs(
+                    state = importState,
+                    onOpenVault = {
+                        viewModel.acknowledgeImportResult()
+                        nav.toQuickSetup()    // imported vaults get the same biometric / PIN / backup-code setup as new ones
+                    },
+                    onDismiss = { viewModel.acknowledgeImportResult() },
+                )
+                // Fresh backup codes are shown above everything, exactly once, until the user confirms they saved them.
+                freshBackupCodes?.let { codes -> BackupCodesScreen(viewModel, codes, onDone = { viewModel.dismissBackupCodes() }) }
                 SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(12.dp)) { data -> Snackbar(data) }
             }
         }
+    }
+}
+
+/**
+ * Progress and result of an import, shown above every screen. The result stays until the user responds; the app
+ * only moves to the imported vault when the user chooses "Open vault".
+ */
+@Composable
+private fun ImportStatusDialogs(state: ImportState, onOpenVault: () -> Unit, onDismiss: () -> Unit) {
+    when (state) {
+        ImportState.Idle -> Unit
+        is ImportState.Running -> AlertDialog(
+            onDismissRequest = {},
+            icon = { CircularProgressIndicator() },
+            title = { Text("Importing vault") },
+            text = { Text("Verifying and decrypting ${state.fileName ?: "the selected file"}. Nothing is added to this device until every check has passed.") },
+            confirmButton = {},
+        )
+        is ImportState.Succeeded -> AlertDialog(
+            onDismissRequest = {},
+            icon = { Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary) },
+            title = { Text("Vault imported") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("\"${state.vaultName}\" was verified and added as a new vault on this device.")
+                    if (state.source.isNotEmpty()) Text("Source: ${state.source}")
+                    Text("Credentials: ${state.credentials}", fontWeight = FontWeight.SemiBold)
+                    Text("Groups: ${state.groups}")
+                    Text("Last changed: ${state.lastChanged}")
+                    Text(if (state.keyFile) "Unlock: master password + key file" else "Unlock: master password")
+                    state.fileName?.let { Text("File: $it", style = MaterialTheme.typography.bodySmall) }
+                    state.note?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    if (state.credentials == 0) {
+                        Text("This vault contains no credentials.", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            confirmButton = { Button(onClick = onOpenVault) { Text("Open vault") } },
+        )
+        is ImportState.Failed -> AlertDialog(
+            onDismissRequest = onDismiss,
+            icon = { Icon(Icons.Filled.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+            title = { Text("Import failed") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(state.reason)
+                    state.fileName?.let { Text("File: $it", style = MaterialTheme.typography.bodySmall) }
+                    Text("Nothing was added to this device. Your existing vaults were not changed.", style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = { TextButton(onClick = onDismiss) { Text("OK") } },
+        )
     }
 }

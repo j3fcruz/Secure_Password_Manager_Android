@@ -17,6 +17,7 @@ import android.view.View
 import android.view.autofill.AutofillId
 import android.widget.RemoteViews
 import com.patronhubdevs.phspm.R
+import com.patronhubdevs.phspm.data.AutofillRules
 import java.util.Locale
 
 /** What a login form looks like to PHSPM. */
@@ -26,6 +27,8 @@ class ParsedForm(
     val trustedWebDomain: String?,
     /** A domain was reported by an app that is not a known browser; shown to the user, never used for matching. */
     val unverifiedWebDomain: String?,
+    /** A trusted browser reported a plain-http page: shown with a warning, never matched automatically. */
+    val insecureWebDomain: String?,
     val usernameId: AutofillId?,
     val passwordId: AutofillId?,
 ) {
@@ -36,24 +39,14 @@ class ParsedForm(
 object StructureParser {
     private enum class Kind { USERNAME, PASSWORD, NEW_PASSWORD, TEXT, NONE }
 
-    /**
-     * Browsers whose reported web domain is used for matching. Any other app can claim any domain in its view
-     * structure, so for other apps only the application id is used.
-     */
-    val TRUSTED_BROWSERS: Set<String> = setOf(
-        "com.android.chrome", "com.chrome.beta", "com.chrome.dev", "com.chrome.canary", "org.chromium.chrome",
-        "org.mozilla.firefox", "org.mozilla.firefox_beta", "org.mozilla.fenix", "org.mozilla.focus",
-        "com.brave.browser", "com.microsoft.emmx", "com.opera.browser", "com.opera.mini.native",
-        "com.duckduckgo.mobile.android", "com.sec.android.app.sbrowser", "com.vivaldi.browser",
-        "com.mi.globalbrowser", "com.android.browser", "com.kiwibrowser.browser", "org.bromite.bromite",
-        "app.vanadium.browser", "com.ecosia.android", "org.torproject.torbrowser",
-    )
+    val TRUSTED_BROWSERS: Set<String> get() = AutofillRules.TRUSTED_BROWSERS
 
     private const val MAX_NODES = 5_000
 
     fun parse(structure: AssistStructure): ParsedForm {
         val packageName = structure.activityComponent?.packageName ?: ""
         var domain: String? = null
+        var scheme: String? = null
         var conflictingDomains = false
         var username: AutofillId? = null
         var password: AutofillId? = null
@@ -65,6 +58,9 @@ object StructureParser {
             node.webDomain?.takeIf { it.isNotBlank() }?.let { reported ->
                 val d = reported.lowercase(Locale.ROOT)
                 if (domain == null) domain = d else if (domain != d) conflictingDomains = true
+            }
+            if (scheme == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                node.webScheme?.takeIf { it.isNotBlank() }?.let { scheme = it }
             }
             val id = node.autofillId
             if (id != null && node.autofillType == View.AUTOFILL_TYPE_TEXT && node.visibility == View.VISIBLE) {
@@ -83,11 +79,13 @@ object StructureParser {
         for (i in 0 until structure.windowNodeCount) visit(structure.getWindowNodeAt(i).rootViewNode, 0)
 
         val usable = domain?.takeIf { !conflictingDomains }
-        val trusted = packageName in TRUSTED_BROWSERS
+        val trust = AutofillRules.classify(packageName, usable ?: domain, scheme)
+        val reliable = usable != null
         return ParsedForm(
             packageName = packageName,
-            trustedWebDomain = if (trusted) usable else null,
-            unverifiedWebDomain = if (trusted) null else domain,
+            trustedWebDomain = if (reliable && trust == AutofillRules.WebTrust.TRUSTED_SECURE) usable else null,
+            unverifiedWebDomain = if (trust == AutofillRules.WebTrust.UNVERIFIED || (!reliable && domain != null)) domain else null,
+            insecureWebDomain = if (reliable && trust == AutofillRules.WebTrust.TRUSTED_INSECURE) usable else null,
             usernameId = username,
             passwordId = password,
         )

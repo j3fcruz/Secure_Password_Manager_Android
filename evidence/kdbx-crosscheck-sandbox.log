@@ -1,0 +1,7 @@
+# KDBX cross-check, 2026-11-17T18:00:40Z: PHSPM (Kotlin) <-> pykeepass 4.2.0
+pykeepass opened PHSPM export: (4, 0) aes256 argon2id
+ entry Work/Servers Mail alice TEST-ONLY newer https://mail.example 'n1\nn2' ['a', 'b'] {'Email': 'alice@example.com', 'AndroidApp': 'com.example.mail', 'PIN': '0000'} [('note.txt', b'hello')] history 1 expires True
+ entry  Top bob p2 None None [] {} [] history 0 expires False
+without key file: CredentialsError
+pykeepass wrote py.kdbx
+kotlin read pykeepass file: KDBX 4.0 entries=[py entry|carol|py-secret, py root|dave|secret-2]

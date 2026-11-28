@@ -12,6 +12,10 @@ import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+import com.patronhubdevs.phv.crypto.KeePassKeyFile
+import com.patronhubdevs.phv.crypto.wipe
 import com.patronhubdevs.phv.format.AtomicFileWriter
 import com.patronhubdevs.phv.format.ExportFailedException
 import com.patronhubdevs.phv.format.ExportTarget
@@ -41,6 +45,10 @@ data class VaultRecord(
     val createdAt: Long,
     val lastOpenedAt: Long,
     val biometricEnabled: Boolean,
+    /** From the authenticated vault header: the vault cannot be opened without its key file. */
+    val requiresKeyFile: Boolean = false,
+    /** Where the user last picked this vault's key file (a document URI, never the key itself). */
+    val keyFileUri: String? = null,
 )
 
 @Dao
@@ -61,9 +69,19 @@ interface VaultDao {
     suspend fun delete(localId: String)
 }
 
-@Database(entities = [VaultRecord::class], version = 1, exportSchema = false)
+@Database(entities = [VaultRecord::class], version = 2, exportSchema = false)
 abstract class MetadataDatabase : RoomDatabase() {
     abstract fun vaultDao(): VaultDao
+
+    companion object {
+        /** Version 2 adds key-file columns. Existing vaults have no key file. */
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE vaults ADD COLUMN requiresKeyFile INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE vaults ADD COLUMN keyFileUri TEXT")
+            }
+        }
+    }
 }
 
 /** Encrypted vault files in app-private storage. Every write goes through [AtomicFileWriter]. */
@@ -148,6 +166,34 @@ object SafIo {
     fun writeAndVerify(context: Context, uri: Uri, encryptedVault: ByteArray) =
         VerifiedExport.write(encryptedVault, target(context, uri))
 
+    /** Keeps read access to a user-chosen document across restarts, where the provider allows it. */
+    fun keepReadPermission(context: Context, uri: Uri) {
+        try {
+            context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (e: SecurityException) {
+            // Provider does not offer persistable access; the file must be chosen again after a restart.
+        }
+    }
+
+    /** Writes a new KeePass XML 2.0 key file to a document the user created, reads it back and checks it. */
+    @Throws(IOException::class)
+    fun writeKeyFile(context: Context, uri: Uri) {
+        val content = KeePassKeyFile.generate()
+        try {
+            val resolver = context.contentResolver
+            (resolver.openOutputStream(uri, "wt") ?: throw IOException("the selected location cannot be written")).use { it.write(content); it.flush() }
+            val back = read(context, uri, KeePassKeyFile.MAX_FILE_SIZE.toLong())
+            if (!back.contentEquals(content)) throw IOException("the key file could not be verified after writing")
+            KeePassKeyFile.key(back).wipe()
+            back.wipe()
+        } catch (e: Exception) {
+            discard(context, uri)
+            throw if (e is IOException) e else IOException(e.message ?: "key file write failed", e)
+        } finally {
+            content.wipe()
+        }
+    }
+
     /** File name shown by the document provider, for diagnostics and messages. */
     fun displayName(context: Context, uri: Uri): String? = try {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
@@ -176,7 +222,13 @@ data class Settings(
     /** Seconds without interaction before the vault locks. 0 = lock as soon as the app leaves the foreground. */
     val autoLockSeconds: Int = 60,
     val clipboardClearSeconds: Int = 30,
+    /** Mark copied secrets as sensitive: Android 13+ then hides them from the keyboard/system clipboard history. */
+    val clipboardHideFromHistory: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    /** Preselect the last opened vault on the unlock screen. */
+    val rememberVault: Boolean = true,
+    /** Local id of the last opened vault (not secret; only used while [rememberVault] is on). */
+    val lastVaultId: String = "",
 )
 
 /** Non-sensitive preferences. */
@@ -188,7 +240,10 @@ class SettingsStore(context: Context) {
     private fun load() = Settings(
         autoLockSeconds = prefs.getInt("autoLockSeconds", 60).coerceIn(0, 3600),
         clipboardClearSeconds = prefs.getInt("clipboardClearSeconds", 30).coerceIn(5, 600),
+        clipboardHideFromHistory = prefs.getBoolean("clipboardHideFromHistory", true),
         themeMode = ThemeMode.entries.getOrElse(prefs.getInt("themeMode", 0)) { ThemeMode.SYSTEM },
+        rememberVault = prefs.getBoolean("rememberVault", true),
+        lastVaultId = prefs.getString("lastVaultId", "") ?: "",
     )
 
     fun update(transform: (Settings) -> Settings) {
@@ -196,7 +251,10 @@ class SettingsStore(context: Context) {
         prefs.edit()
             .putInt("autoLockSeconds", next.autoLockSeconds)
             .putInt("clipboardClearSeconds", next.clipboardClearSeconds)
+            .putBoolean("clipboardHideFromHistory", next.clipboardHideFromHistory)
             .putInt("themeMode", next.themeMode.ordinal)
+            .putBoolean("rememberVault", next.rememberVault)
+            .putString("lastVaultId", if (next.rememberVault) next.lastVaultId else "")
             .apply()
         _settings.value = next
     }

@@ -1,6 +1,10 @@
 package com.patronhubdevs.phspm.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
+import com.patronhubdevs.phspm.ui.KeyFileSection
+import androidx.compose.ui.Alignment
+import androidx.compose.material3.Switch
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -70,20 +74,46 @@ fun CreateVaultScreen(onBack: () -> Unit, onNext: (String) -> Unit) {
 }
 
 @Composable
-fun MasterPasswordSetupScreen(viewModel: MainViewModel, vaultName: String, onBack: () -> Unit, onCreated: () -> Unit) {
+fun MasterPasswordSetupScreen(
+    viewModel: MainViewModel,
+    vaultName: String,
+    onBack: () -> Unit,
+    onCreated: () -> Unit,
+    onChooseKeyFile: () -> Unit,
+    onCreateKeyFile: () -> Unit,
+) {
     val busy by viewModel.busy.collectAsState()
+    val keyFiles by viewModel.keyFiles.collectAsState()
+    val keyFile = keyFiles[MainViewModel.KeyFilePurpose.CREATE]
+    var useKeyFile by remember { mutableStateOf(keyFile != null) }
     var password by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf("") }
     val mismatch = confirm.isNotEmpty() && confirm != password
     Screen(title = "Master password", onBack = onBack, busy = busy) {
         Text("Vault: $vaultName", style = MaterialTheme.typography.titleMedium)
         Text(
-            "The master password is the only key to this vault. It is never stored. " +
+            "The master password protects this vault and is never stored. " +
                 "Choose something long that you can remember, for example several unrelated words.",
         )
         SecretField(password, { password = it }, "Master password")
         StrengthMeter(password)
         SecretField(confirm, { confirm = it }, "Confirm master password", isError = mismatch, supportingText = if (mismatch) "The passwords do not match." else null)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Switch(checked = useKeyFile, onCheckedChange = { useKeyFile = it; if (!it) viewModel.clearKeyFile(MainViewModel.KeyFilePurpose.CREATE) })
+            Text("  Also require a key file (KeePass compatible)")
+        }
+        if (useKeyFile) {
+            KeyFileSection(
+                picked = keyFile,
+                title = "Key file",
+                explanation = "The vault will open only with the master password AND this file. Create a new key file (KeePass .keyx format) " +
+                    "or choose an existing KeePass key file. Keep a copy somewhere safe and separate from your exports: " +
+                    "if the key file is lost, the vault cannot be opened, even with the correct password.",
+                onChoose = onChooseKeyFile,
+                onCreate = onCreateKeyFile,
+                onClear = { viewModel.clearKeyFile(MainViewModel.KeyFilePurpose.CREATE) },
+            )
+        }
         SectionCard {
             Text(
                 "When you continue, the app measures this device and picks Argon2id settings that make each " +
@@ -95,71 +125,11 @@ fun MasterPasswordSetupScreen(viewModel: MainViewModel, vaultName: String, onBac
             onClick = {
                 val chars = password.toCharArray()
                 password = ""; confirm = ""
-                viewModel.createVault(vaultName, chars, onCreated)
+                viewModel.createVault(vaultName, chars, useKeyFile, onCreated)
             },
-            enabled = !busy && password.length >= 8 && password == confirm,
+            enabled = !busy && password.length >= 8 && password == confirm && (!useKeyFile || keyFile != null),
             modifier = Modifier.fillMaxWidth(),
         ) { Text(if (busy) "Creating vault…" else "Create vault") }
         if (password.isNotEmpty() && password.length < 8) Text("Use at least 8 characters.", color = MaterialTheme.colorScheme.error)
-    }
-}
-
-private fun addedOn(record: VaultRecord): String =
-    java.time.Instant.ofEpochMilli(record.createdAt).atZone(java.time.ZoneId.systemDefault()).toLocalDateTime().withNano(0).toString().replace('T', ' ')
-
-@Composable
-fun UnlockScreen(
-    viewModel: MainViewModel,
-    vaults: List<VaultRecord>,
-    onUnlocked: () -> Unit,
-    onCreate: () -> Unit,
-) {
-    val busy by viewModel.busy.collectAsState()
-    val context = LocalContext.current
-    val preferred by viewModel.preferredVault.collectAsState()
-    var selectedId by remember(preferred) { mutableStateOf(preferred?.takeIf { id -> vaults.any { it.localId == id } } ?: vaults.first().localId) }
-    val selected = vaults.firstOrNull { it.localId == selectedId } ?: vaults.first()
-    var password by remember { mutableStateOf("") }
-    var menuOpen by remember { mutableStateOf(false) }
-
-    Screen(title = "Unlock vault", busy = busy) {
-        Gap(8)
-        Icon(Icons.Filled.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-        Text(selected.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        if (vaults.size > 1) {
-            Text("Added to this device " + addedOn(selected), style = MaterialTheme.typography.bodySmall)
-            Column {
-                OutlinedButton(onClick = { menuOpen = true }) { Text("Switch vault (${vaults.size})") }
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                    vaults.forEach { v ->
-                        DropdownMenuItem(text = { Text(v.name + "  ·  added " + addedOn(v)) }, onClick = { selectedId = v.localId; password = ""; menuOpen = false })
-                    }
-                }
-            }
-        }
-        SecretField(password, { password = it }, "Master password")
-        Button(
-            onClick = {
-                val chars = password.toCharArray()
-                password = ""
-                viewModel.unlock(selected, chars, onUnlocked)
-            },
-            enabled = !busy && password.isNotEmpty(),
-            modifier = Modifier.fillMaxWidth(),
-        ) { Text(if (busy) "Unlocking…" else "Unlock") }
-        if (selected.biometricEnabled) {
-            OutlinedButton(
-                onClick = {
-                    val activity = context.findFragmentActivity()
-                    if (activity != null) viewModel.unlockWithBiometrics(activity, selected, onUnlocked)
-                },
-                enabled = !busy,
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("Unlock with biometrics") }
-        }
-        Gap(8)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = onCreate) { Text("New vault") }
-        }
     }
 }

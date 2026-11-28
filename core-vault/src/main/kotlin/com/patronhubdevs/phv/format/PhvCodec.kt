@@ -36,7 +36,7 @@ object PhvReader {
         val b = ByteBuffer.wrap(file)
         val version = b.getShort(PhvFormat.OFF_VERSION).toInt() and 0xFFFF
         if (version == 0) throw PhvException.MalformedHeader("version 0")
-        if (version != PhvFormat.VERSION_1) throw PhvException.UnsupportedVersion(version)
+        if (version != PhvFormat.VERSION_1 && version != PhvFormat.VERSION_2) throw PhvException.UnsupportedVersion(version)
         val headerLength = b.getShort(PhvFormat.OFF_HEADER_LENGTH).toInt() and 0xFFFF
         if (headerLength != PhvFormat.HEADER_LENGTH_V1) throw PhvException.MalformedHeader("header length")
         if (file.size < headerLength) throw PhvException.Truncated()
@@ -46,7 +46,8 @@ object PhvReader {
         val aeadId = file[PhvFormat.OFF_AEAD_ID].toInt() and 0xFF
         if (aeadId != PhvFormat.AEAD_AES_256_GCM) throw PhvException.UnsupportedAlgorithm("AEAD $aeadId")
         val flags = b.getShort(PhvFormat.OFF_FLAGS).toInt() and 0xFFFF
-        if (flags != 0) throw PhvException.MalformedHeader("reserved flags set")
+        val allowedFlags = if (version == PhvFormat.VERSION_2) PhvFormat.FLAG_KEY_FILE else 0
+        if (flags != allowedFlags) throw PhvException.MalformedHeader("flags do not match format version")
 
         val memory = b.getInt(PhvFormat.OFF_KDF_MEMORY)
         val iterations = b.getInt(PhvFormat.OFF_KDF_ITERATIONS)
@@ -82,10 +83,15 @@ object PhvReader {
         )
     }
 
-    /** Unlocks with the master password. [password] is not modified; the caller wipes it. */
-    fun open(file: ByteArray, password: CharArray, limits: PhvLimits = PhvLimits()): OpenedPhv {
+    /**
+     * Unlocks with the master password and, for a vault that requires one, the 32-byte key from its key file
+     * ([com.patronhubdevs.phv.crypto.KeePassKeyFile.key]). A key file given for a vault that does not use one is
+     * ignored. Inputs are not modified; the caller wipes them.
+     */
+    fun open(file: ByteArray, password: CharArray, limits: PhvLimits = PhvLimits(), keyFileKey: ByteArray? = null): OpenedPhv {
         val header = parseHeader(file, limits)
-        val dek = unwrapDek(file, header, password, limits)
+        if (header.requiresKeyFile && keyFileKey == null) throw PhvException.KeyFileRequired()
+        val dek = unwrapDek(file, header, password, limits, if (header.requiresKeyFile) keyFileKey else null)
         try {
             return OpenedPhv(header, decryptPayload(file, dek), dek)
         } catch (e: PhvException) {
@@ -101,8 +107,8 @@ object PhvReader {
         return OpenedPhv(header, decryptPayload(file, dek), dek.copyOf())
     }
 
-    private fun unwrapDek(file: ByteArray, header: PhvHeader, password: CharArray, limits: PhvLimits): ByteArray {
-        val kek = PhvKeys.deriveKek(password, header.salt, header.kdf, limits.maxArgon2MemoryKiB)
+    private fun unwrapDek(file: ByteArray, header: PhvHeader, password: CharArray, limits: PhvLimits, keyFileKey: ByteArray?): ByteArray {
+        val kek = PhvKeys.deriveKek(password, header.salt, header.kdf, limits.maxArgon2MemoryKiB, keyFileKey)
         try {
             return AesGcm.open(kek, header.wrapNonce, file.copyOfRange(0, PhvFormat.WRAP_AAD_LENGTH), header.wrappedDek)
         } catch (e: AuthenticationFailedException) {
@@ -141,7 +147,12 @@ object PhvWriter {
         payload: ByteArray,
         random: RandomSource = SystemRandom,
         maxArgon2MemoryKiB: Int = Argon2Params.MAX_MEMORY_KIB,
+        /** 32-byte key from a KeePass-compatible key file; when given, the file is written as PHV version 2. */
+        keyFileKey: ByteArray? = null,
     ): SealedPhv {
+        if (keyFileKey != null && keyFileKey.size != 32) throw PhvException.MalformedHeader("key file key must be 32 bytes")
+        val version = if (keyFileKey != null) PhvFormat.VERSION_2 else PhvFormat.VERSION_1
+        val flags = if (keyFileKey != null) PhvFormat.FLAG_KEY_FILE else 0
         try {
             kdf.validate(maxArgon2MemoryKiB)
         } catch (e: CryptoParameterException) {
@@ -157,19 +168,19 @@ object PhvWriter {
         val payloadNonce = random.bytes(PhvFormat.NONCE_LENGTH)
 
         val unwrapped = PhvHeader(
-            PhvFormat.VERSION_1, PhvFormat.KDF_ARGON2ID_V13, PhvFormat.AEAD_AES_256_GCM, 0, kdf, contentType,
+            version, PhvFormat.KDF_ARGON2ID_V13, PhvFormat.AEAD_AES_256_GCM, flags, kdf, contentType,
             vaultId.copyOf(), salt, wrapNonce, ByteArray(PhvFormat.WRAPPED_DEK_LENGTH), payloadNonce,
             payload.size.toLong() + PhvFormat.TAG_LENGTH,
         )
         val wrapAad = unwrapped.encode().copyOfRange(0, PhvFormat.WRAP_AAD_LENGTH)
-        val kek = PhvKeys.deriveKek(password, salt, kdf, maxArgon2MemoryKiB)
+        val kek = PhvKeys.deriveKek(password, salt, kdf, maxArgon2MemoryKiB, keyFileKey)
         val wrappedDek = try {
             AesGcm.seal(kek, wrapNonce, wrapAad, dek)
         } finally {
             kek.wipe()
         }
         val header = PhvHeader(
-            unwrapped.formatVersion, unwrapped.kdfId, unwrapped.aeadId, 0, kdf, contentType, unwrapped.vaultId,
+            unwrapped.formatVersion, unwrapped.kdfId, unwrapped.aeadId, flags, kdf, contentType, unwrapped.vaultId,
             salt, wrapNonce, wrappedDek, payloadNonce, unwrapped.payloadCiphertextLength,
         )
         return SealedPhv(seal(header, dek, payload), header, dek)
@@ -206,17 +217,30 @@ object PhvWriter {
 }
 
 internal object PhvKeys {
-    fun deriveKek(password: CharArray, salt: ByteArray, kdf: Argon2Params, maxMemoryKiB: Int): ByteArray {
+    /**
+     * Version 1: KEK = HKDF(Argon2id(password), salt, "PHV1 key-encryption-key").
+     * Version 2: KEK = HKDF(Argon2id(password) || key-file key, salt, "PHV2 key-encryption-key").
+     */
+    fun deriveKek(password: CharArray, salt: ByteArray, kdf: Argon2Params, maxMemoryKiB: Int, keyFileKey: ByteArray? = null): ByteArray {
         val passwordBytes = PasswordEncoding.encode(password)
         val master = try {
             Argon2id.derive(passwordBytes, salt, kdf, maxMemoryKiB)
         } finally {
             passwordBytes.wipe()
         }
+        if (keyFileKey == null) {
+            try {
+                return HkdfSha256.derive(master, salt, PhvFormat.INFO_KEK, AesGcm.KEY_LENGTH)
+            } finally {
+                master.wipe()
+            }
+        }
+        val ikm = master + keyFileKey
         try {
-            return HkdfSha256.derive(master, salt, PhvFormat.INFO_KEK, AesGcm.KEY_LENGTH)
+            return HkdfSha256.derive(ikm, salt, PhvFormat.INFO_KEK_KEY_FILE, AesGcm.KEY_LENGTH)
         } finally {
             master.wipe()
+            ikm.wipe()
         }
     }
 

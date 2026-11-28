@@ -119,6 +119,7 @@ fun DashboardScreen(viewModel: MainViewModel, session: SessionState.Unlocked, na
     val doc = session.document
     val now = System.currentTimeMillis()
     val duplicates = remember(doc) { VaultOps.findDuplicates(doc) }
+    BackupCodesPrompt(viewModel, session)
     Screen(
         title = doc.name,
         busy = busy,

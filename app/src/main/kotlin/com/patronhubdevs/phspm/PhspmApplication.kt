@@ -10,6 +10,9 @@ import androidx.core.content.ContextCompat
 import androidx.room.Room
 import com.patronhubdevs.phspm.security.AutoLockManager
 import com.patronhubdevs.phspm.security.BiometricKeyStore
+import com.patronhubdevs.phspm.security.RecoveryCodes
+import com.patronhubdevs.phspm.security.createPinVault
+import com.patronhubdevs.phspm.security.createQuickUnlockGate
 import com.patronhubdevs.phspm.security.ClipboardHelper
 import com.patronhubdevs.phspm.security.Diag
 import com.patronhubdevs.phspm.security.VaultSession
@@ -29,11 +32,16 @@ class AppContainer(context: Context) {
     val limits = deviceLimits(appContext)
     val settings = SettingsStore(appContext)
     val database: MetadataDatabase =
-        Room.databaseBuilder(appContext, MetadataDatabase::class.java, "phspm_metadata.db").build()
+        Room.databaseBuilder(appContext, MetadataDatabase::class.java, "phspm_metadata.db")
+            .addMigrations(MetadataDatabase.MIGRATION_1_2)
+            .build()
     val registry = database.vaultDao()
     val fileStore = VaultFileStore(File(appContext.filesDir, "vaults"), limits)
     val session = VaultSession(fileStore, registry, limits)
     val biometrics = BiometricKeyStore(appContext)
+    val pins = createPinVault(appContext)
+    val quickGate = createQuickUnlockGate(appContext)
+    val recovery = RecoveryCodes(File(appContext.filesDir, "recovery"))
     val clipboard = ClipboardHelper(appContext, settings)
     val autoLock = AutoLockManager(session, settings, clipboard, scope)
 }

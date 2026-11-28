@@ -161,3 +161,44 @@ class KdfCalibrationTest {
         assertEquals(32_768, KdfCalibration.calibrate(maxMemoryKiB = 32_768, targetMillis = 300).memoryKiB)
     }
 }
+
+class KeePassKeyFileTest {
+    @Test fun generatedKeyFilesAreXml20WithAValidCheckValue() {
+        val file = KeePassKeyFile.generate()
+        val text = String(file, Charsets.UTF_8)
+        assertTrue(text.contains("<Version>2.0</Version>") && text.contains("<Data Hash=\""))
+        assertEquals(32, KeePassKeyFile.key(file).size)
+        assertFalse(KeePassKeyFile.key(file).contentEquals(KeePassKeyFile.key(KeePassKeyFile.generate())))
+    }
+
+    @Test fun damagedXmlKeyFileIsRejected() {
+        val text = String(KeePassKeyFile.generate(), Charsets.UTF_8)
+        val i = text.indexOf("\t\t\t") + 3
+        val damaged = text.substring(0, i) + (if (text[i] == '0') '1' else '0') + text.substring(i + 1)
+        assertThrows<KeyFileException> { KeePassKeyFile.key(damaged.toByteArray()) }
+        assertThrows<KeyFileException> { KeePassKeyFile.key(ByteArray(0)) }
+    }
+
+    @Test fun binaryHexAndOtherFilesFollowKeePassRules() {
+        val raw = ByteArray(32) { it.toByte() }
+        assertArrayEquals(raw, KeePassKeyFile.key(raw))
+        assertArrayEquals(raw, KeePassKeyFile.key(raw.toHex().toByteArray()))
+        val other = "any file at all".toByteArray()
+        assertArrayEquals(java.security.MessageDigest.getInstance("SHA-256").digest(other), KeePassKeyFile.key(other))
+        val v1 = "<?xml version=\"1.0\"?><KeyFile><Meta><Version>1.00</Version></Meta><Key><Data>${java.util.Base64.getEncoder().encodeToString(raw)}</Data></Key></KeyFile>"
+        assertArrayEquals(raw, KeePassKeyFile.key(v1.toByteArray()))
+        val doctype = "<?xml version=\"1.0\"?><!DOCTYPE x [<!ENTITY e \"y\">]><KeyFile><Meta><Version>2.0</Version></Meta></KeyFile>"
+        // Never parsed as XML (no entity expansion); like any other non-key-file data it is hashed.
+        assertArrayEquals(java.security.MessageDigest.getInstance("SHA-256").digest(doctype.toByteArray()), KeePassKeyFile.key(doctype.toByteArray()))
+    }
+
+    @Test fun compositeKeyMatchesKeePassDefinition() {
+        val kf = ByteArray(32) { 9 }
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        val expected = md.digest(md.digest("password".toByteArray()) + kf)
+        assertArrayEquals(expected, KeePassKeyFile.kdbxCompositeKey("password".toCharArray(), kf))
+        assertArrayEquals(md.digest(md.digest("password".toByteArray())), KeePassKeyFile.kdbxCompositeKey("password".toCharArray(), null))
+        assertArrayEquals(md.digest(kf), KeePassKeyFile.kdbxCompositeKey(null, kf))
+        assertThrows<KeyFileException> { KeePassKeyFile.kdbxCompositeKey(CharArray(0), null) }
+    }
+}

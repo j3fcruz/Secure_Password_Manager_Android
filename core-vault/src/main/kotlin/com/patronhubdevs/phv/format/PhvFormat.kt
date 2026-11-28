@@ -9,6 +9,9 @@ object PhvFormat {
     val MAGIC: ByteArray = byteArrayOf(0x89.toByte(), 0x50, 0x48, 0x56, 0x0D, 0x0A, 0x1A, 0x0A)
 
     const val VERSION_1 = 1
+    /** Version 2: version-1 layout; flag bit 0 says a KeePass-compatible key file is part of the key. */
+    const val VERSION_2 = 2
+    const val FLAG_KEY_FILE = 0x0001
     const val HEADER_LENGTH_V1 = 160
     const val KDF_ARGON2ID_V13 = 1
     const val AEAD_AES_256_GCM = 1
@@ -49,6 +52,7 @@ object PhvFormat {
     const val MIN_PREFIX = 12
 
     val INFO_KEK: ByteArray = "PHV1 key-encryption-key".toByteArray(Charsets.US_ASCII)
+    val INFO_KEK_KEY_FILE: ByteArray = "PHV2 key-encryption-key".toByteArray(Charsets.US_ASCII)
     val INFO_PAYLOAD_KEY: ByteArray = "PHV1 payload-encryption-key".toByteArray(Charsets.US_ASCII)
 
     /** Content type of PHSPM credential vaults: ASCII "PHSP". */
@@ -63,8 +67,10 @@ sealed class PhvException(message: String) : Exception(message) {
     class InvalidKdfParameters(reason: String) : PhvException("invalid KDF parameters: $reason")
     class Truncated : PhvException("PHV file is truncated")
     class ResourceLimitExceeded(what: String) : PhvException("resource limit exceeded: $what")
-    /** The DEK wrap did not authenticate: wrong master password, or the key slot / header prefix was modified. */
-    class WrongPasswordOrCorruptKeySlot : PhvException("wrong master password or damaged key slot")
+    /** The DEK wrap did not authenticate: wrong master password or key file, or the key slot / header was modified. */
+    class WrongPasswordOrCorruptKeySlot : PhvException("wrong master password or key file, or damaged key slot")
+    /** The vault was created with a key file and none was supplied. */
+    class KeyFileRequired : PhvException("this vault requires its key file")
     /** The payload did not authenticate under the DEK: header or ciphertext modified, or wrong DEK. */
     class PayloadAuthenticationFailed : PhvException("vault payload failed authentication")
 }
@@ -90,6 +96,8 @@ class PhvHeader(
     val payloadNonce: ByteArray,
     val payloadCiphertextLength: Long,
 ) {
+    val requiresKeyFile: Boolean get() = flags and PhvFormat.FLAG_KEY_FILE != 0
+
     fun encode(): ByteArray {
         require(vaultId.size == PhvFormat.VAULT_ID_LENGTH && salt.size == PhvFormat.SALT_LENGTH)
         require(wrapNonce.size == PhvFormat.NONCE_LENGTH && payloadNonce.size == PhvFormat.NONCE_LENGTH)

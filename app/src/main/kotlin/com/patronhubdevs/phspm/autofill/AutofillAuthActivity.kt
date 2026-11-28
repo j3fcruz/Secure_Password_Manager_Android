@@ -95,19 +95,29 @@ class AutofillAuthActivity : FragmentActivity() {
             viewModel.showMessage("That credential has nothing to fill into this form.")
             return
         }
-        if (rememberApp && form.trustedWebDomain == null && form.packageName !in entry.androidPackages) {
-            // Saved on the application scope: this activity (and its view model) ends right after returning the result.
-            val updated = entry.copy(androidPackages = entry.androidPackages + form.packageName)
-            container.scope.launch {
-                try {
-                    container.session.mutate { doc -> VaultOps.upsertEntry(doc, updated, System.currentTimeMillis()) }
-                } catch (e: Exception) {
-                    // Remembering the app is a convenience; the fill itself does not depend on it.
-                }
+        val result = Intent().putExtra(AutofillManager.EXTRA_AUTHENTICATION_RESULT, builder.build())
+        val remember = rememberApp && form.trustedWebDomain == null && form.insecureWebDomain == null &&
+            form.packageName !in entry.androidPackages
+        if (!remember) {
+            setResult(Activity.RESULT_OK, result)
+            finish()
+            return
+        }
+        // Remembering the app is a convenience, but it must be saved before the vault can auto-lock (leaving the
+        // app locks at once), so the result is returned only after the write finished. It runs on the application
+        // scope so it survives this activity; a failure never blocks the fill.
+        val updated = entry.copy(androidPackages = entry.androidPackages + form.packageName)
+        container.scope.launch {
+            try {
+                container.session.mutate { doc -> VaultOps.upsertEntry(doc, updated, System.currentTimeMillis()) }
+            } catch (e: Exception) {
+                // ignored: the fill does not depend on it
+            }
+            runOnUiThread {
+                setResult(Activity.RESULT_OK, result)
+                finish()
             }
         }
-        setResult(Activity.RESULT_OK, Intent().putExtra(AutofillManager.EXTRA_AUTHENTICATION_RESULT, builder.build()))
-        finish()
     }
 
     override fun onStart() {
@@ -132,15 +142,18 @@ private fun AutofillPicker(viewModel: MainViewModel, form: ParsedForm, onCancel:
     val vaults by viewModel.vaults.collectAsState()
     val busy by viewModel.busy.collectAsState()
     val message by viewModel.message.collectAsState()
-    val target = form.trustedWebDomain ?: form.packageName
+    val target = form.trustedWebDomain ?: form.insecureWebDomain ?: form.packageName
 
     Screen(title = "Fill from PHSPM", onBack = onCancel, busy = busy) {
         SectionCard("Filling into") {
             Text(target, style = MaterialTheme.typography.titleMedium)
             Text(
-                if (form.trustedWebDomain != null) "Website shown in ${form.packageName}" else "Android app",
+                if (form.trustedWebDomain != null || form.insecureWebDomain != null) "Website shown in ${form.packageName}" else "Android app",
                 style = MaterialTheme.typography.bodySmall,
             )
+            form.insecureWebDomain?.let {
+                Text("\"$it\" is open over plain http, so anything you fill can be read or altered on the network. Credentials are not suggested automatically. Fill only if you accept that risk.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
             form.unverifiedWebDomain?.let {
                 Text("This app claims to show \"$it\". PHSPM cannot verify that, so website credentials are not suggested automatically.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
@@ -164,7 +177,7 @@ private fun AutofillPicker(viewModel: MainViewModel, form: ParsedForm, onCancel:
                 }
                 if (showAll) {
                     PlainField(query, { query = it }, "Search vault \"${doc.name}\"")
-                    if (form.trustedWebDomain == null) {
+                    if (form.trustedWebDomain == null && form.insecureWebDomain == null) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(rememberApp, { rememberApp = it })
                             Text("Remember this app for the credential I pick")
@@ -197,7 +210,8 @@ private fun UnlockPanel(viewModel: MainViewModel, vaults: List<VaultRecord>, bus
         Text("There is no vault on this device yet. Open PHSPM to create one.")
         return
     }
-    var index by remember { mutableStateOf(0) }
+    // Start on the vault opened most recently, not on whichever happens to be listed first.
+    var index by remember(vaults) { mutableStateOf(vaults.indices.maxByOrNull { vaults[it].lastOpenedAt } ?: 0) }
     val record = vaults[index.coerceIn(0, vaults.size - 1)]
     var password by remember { mutableStateOf("") }
     val activity = androidx.compose.ui.platform.LocalContext.current as? FragmentActivity
@@ -213,6 +227,7 @@ private fun UnlockPanel(viewModel: MainViewModel, vaults: List<VaultRecord>, bus
             viewModel.unlock(record, chars) {}
         },
     ) { Text(if (busy) "Unlocking…" else "Unlock") }
+    com.patronhubdevs.phspm.ui.screens.PinUnlockBlock(viewModel, record) {}
     if (record.biometricEnabled && activity != null) {
         OutlinedButton(enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = { viewModel.unlockWithBiometrics(activity, record) {} }) {
             Text("Unlock with biometrics")

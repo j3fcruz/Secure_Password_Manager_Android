@@ -35,10 +35,15 @@ class ExportFailedException(val reason: String, cause: Throwable?, val incomplet
 object VerifiedExport {
 
     @Throws(ExportFailedException::class)
-    fun write(encryptedVault: ByteArray, target: ExportTarget, verifyContent: (ByteArray) -> Unit = {}) {
-        try {
-            PhvReader.parseHeader(encryptedVault)
-        } catch (e: PhvException) {
+    fun write(
+        encryptedVault: ByteArray,
+        target: ExportTarget,
+        /** Structural check that the bytes are an encrypted vault (PHV by default, KDBX for KeePass exports). */
+        isEncryptedVault: (ByteArray) -> Boolean = { try { PhvReader.parseHeader(it); true } catch (e: PhvException) { false } },
+        verifyContent: (ByteArray) -> Unit = {},
+    ) {
+        if (!isEncryptedVault(encryptedVault)) {
+            val e = IllegalArgumentException("not an encrypted vault")
             // Nothing has been written yet, but the picker may already have created an empty document.
             throw failed("the data to export is not a valid encrypted vault", e, target)
         }

@@ -49,7 +49,10 @@ class ClipboardHelper(context: Context, private val settings: SettingsStore) {
 
     fun copySensitive(text: String) {
         val clip = ClipData.newPlainText("PHSPM", text)
-        clip.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+        // Sensitive clips paste normally but are hidden from clipboard history/suggestions (Android 13+). Optional.
+        if (settings.settings.value.clipboardHideFromHistory) {
+            clip.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+        }
         clipboard.setPrimaryClip(clip)
         pending = true
         handler.removeCallbacks(clearTask)
@@ -77,46 +80,47 @@ class AutoLockManager(
     private val clipboard: ClipboardHelper,
     scope: CoroutineScope,
 ) {
-    @Volatile private var lastInteraction = SystemClock.elapsedRealtime()
-    private var startedActivities = 0
+    private val policy = AutoLockPolicy { SystemClock.elapsedRealtime() }
 
     init {
         scope.launch {
             while (isActive) {
                 delay(2_000)
-                checkInactivity()
+                check()
             }
         }
     }
 
-    fun onUserInteraction() {
-        lastInteraction = SystemClock.elapsedRealtime()
-    }
+    fun onUserInteraction() = policy.onInteraction()
+
+    /** The app is about to open a system picker or settings screen as part of what the user is doing. */
+    fun onExternalTaskStarted() = policy.onExternalTaskStarted()
+
+    fun onExternalTaskFinished() = policy.onExternalTaskFinished()
 
     fun onActivityStarted() {
-        startedActivities++
-        checkInactivity()      // the timer does not run while the process is frozen in the background
-        onUserInteraction()
+        policy.onActivityStarted()
+        check()      // the timer does not run while the process is frozen in the background
+        policy.onInteraction()
     }
 
     fun onActivityStopped() {
-        startedActivities = (startedActivities - 1).coerceAtLeast(0)
-        if (startedActivities == 0 && settings.settings.value.autoLockSeconds == 0) lockNow()
+        policy.onActivityStopped(settings.settings.value.autoLockSeconds)?.let { lockNow(it.name) }
     }
 
-    fun onScreenOff() = lockNow()
+    fun onScreenOff() = lockNow("SCREEN_OFF")
 
-    private fun checkInactivity() {
-        if (!session.isUnlocked) return
-        val timeout = settings.settings.value.autoLockSeconds
-        val idle = SystemClock.elapsedRealtime() - lastInteraction
-        if (timeout > 0 && idle >= timeout * 1000L) lockNow()
-        if (timeout == 0 && startedActivities == 0) lockNow()
+    private fun check() {
+        policy.check(session.isUnlocked, settings.settings.value.autoLockSeconds)?.let { lockNow(it.name) }
     }
 
-    fun lockNow() {
+    fun lockNow(reason: String = "MANUAL") {
+        if (session.isUnlocked) Diag.event("lock", "done", "reason" to reason, "externalTask" to policy.externalTaskActive)
         session.lock()
-        clipboard.clearNow()
+        // Leaving the app to paste a copied password is the whole point of copying it, so automatic locks (leaving the
+        // app, inactivity) must not wipe the clipboard: the timed clear still removes it after the configured delay.
+        // An explicit lock, a screen-off or a failed recovery clears it at once.
+        if (reason == "MANUAL" || reason == "SCREEN_OFF" || reason == "RECOVERY_FAILED") clipboard.clearNow()
     }
 }
 
@@ -137,6 +141,20 @@ class BiometricKeyStore(private val context: Context) {
     fun isAvailable(): Boolean =
         BiometricManager.from(context).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
             BiometricManager.BIOMETRIC_SUCCESS
+
+    /** Why strong biometrics cannot be used right now, or null when they can. */
+    fun unavailableReason(): String? = when (BiometricManager.from(context).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG)) {
+        BiometricManager.BIOMETRIC_SUCCESS -> null
+        BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> "No fingerprint (or strong face unlock) is enrolled on this device yet."
+        BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE -> "This device has no strong (class 3) biometric sensor. Only the PIN and master password are available."
+        BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE -> "The biometric sensor is temporarily unavailable. Try again in a moment."
+        BiometricManager.BIOMETRIC_ERROR_SECURITY_UPDATE_REQUIRED -> "A system security update is required before biometrics can be used."
+        else -> "Strong biometrics are not available on this device."
+    }
+
+    /** True when the user can fix it themselves by enrolling a fingerprint/face in system settings. */
+    fun needsEnrollment(): Boolean =
+        BiometricManager.from(context).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) == BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED
 
     fun isEnrolled(localId: String): Boolean = blob(localId).exists()
 

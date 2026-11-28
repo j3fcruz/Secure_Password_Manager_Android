@@ -1,0 +1,25 @@
+test_canonical_json_is_sorted_and_valid (__main__.GenerateAndVerifyTests.test_canonical_json_is_sorted_and_valid) ... ok
+test_cli_exit_codes (__main__.GenerateAndVerifyTests.test_cli_exit_codes) ... ok
+test_cli_writes_manifest_report_and_sha256 (__main__.GenerateAndVerifyTests.test_cli_writes_manifest_report_and_sha256) ... Release manifest: /tmp/tmphupxvdd5/out/release-manifest.json
+APK SHA-256     : ff1795f33675eb7e1b5465af49742d80ec04af37dcdc51030e0cde867ad7e781
+ok
+test_expected_cert_pin_rejects_a_forged_manifest (__main__.GenerateAndVerifyTests.test_expected_cert_pin_rejects_a_forged_manifest) ... ok
+test_generator_refuses_unsigned_and_bad_signature (__main__.GenerateAndVerifyTests.test_generator_refuses_unsigned_and_bad_signature) ... ok
+test_invalid_apk (__main__.GenerateAndVerifyTests.test_invalid_apk) ... ok
+test_manifest_has_exactly_the_13_canonical_fields_with_real_values (__main__.GenerateAndVerifyTests.test_manifest_has_exactly_the_13_canonical_fields_with_real_values) ... ok
+test_manifest_missing_invalid_and_untrusted (__main__.GenerateAndVerifyTests.test_manifest_missing_invalid_and_untrusted) ... ok
+test_modified_apk_fails_hash (__main__.GenerateAndVerifyTests.test_modified_apk_fails_hash) ... ok
+test_other_certificate_fails_signature (__main__.GenerateAndVerifyTests.test_other_certificate_fails_signature) ... ok
+test_unsigned_apk_is_never_verified (__main__.GenerateAndVerifyTests.test_unsigned_apk_is_never_verified) ... ok
+test_verified (__main__.GenerateAndVerifyTests.test_verified) ... ok
+test_wrong_package_version_size_filename_scheme_are_detected (__main__.GenerateAndVerifyTests.test_wrong_package_version_size_filename_scheme_are_detected) ... ok
+test_axml_garbage_is_none (__main__.IdentityTests.test_axml_garbage_is_none) ... ok
+test_axml_roundtrip (__main__.IdentityTests.test_axml_roundtrip) ... ok
+test_schema_validation (__main__.IdentityTests.test_schema_validation) ... ok
+test_scheme_detection_on_synthetic_signing_blocks (__main__.IdentityTests.test_scheme_detection_on_synthetic_signing_blocks) ... ok
+test_unsigned_has_no_scheme (__main__.IdentityTests.test_unsigned_has_no_scheme) ... ok
+
+----------------------------------------------------------------------
+Ran 18 tests in 11.019s
+
+OK

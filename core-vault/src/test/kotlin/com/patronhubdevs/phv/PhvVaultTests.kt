@@ -247,7 +247,9 @@ class PhvFormatTest {
     }
 
     @Test fun unsupportedVersionsAreRejectedNotReinterpreted() {
-        assertEquals(2, assertThrows<PhvException.UnsupportedVersion> { PhvReader.parseHeader(patched(8, 0, 2)) }.version)
+        assertEquals(3, assertThrows<PhvException.UnsupportedVersion> { PhvReader.parseHeader(patched(8, 0, 3)) }.version)
+        // Version 2 is known, but a version-2 header without the key-file flag is malformed, not reinterpreted.
+        assertThrows<PhvException.MalformedHeader> { PhvReader.parseHeader(patched(8, 0, 2)) }
         assertEquals(0xFFFF, assertThrows<PhvException.UnsupportedVersion> { PhvReader.parseHeader(patched(8, 0xFF, 0xFF)) }.version)
         assertThrows<PhvException.MalformedHeader> { PhvReader.parseHeader(patched(8, 0, 0)) }
     }
@@ -489,5 +491,49 @@ class VerifiedExportTest {
             val e = failure { com.patronhubdevs.phv.format.VerifiedExport.write("username,password\nalice,hunter2".toByteArray(), fileTarget(out)) }
             assertFalse(e.incompleteFileRemains); assertFalse(out.exists())
         } finally { d.deleteRecursively() }
+    }
+}
+
+/** PHV version 2: a KeePass-compatible key file is part of the key. Vector C comes from tools/phv_reference.py. */
+class PhvKeyFileTest {
+    private val vectors = Properties().apply { PhvKeyFileTest::class.java.getResourceAsStream("/phv_v1_vectors.properties")!!.use { load(it) } }
+    private fun v(name: String) = hex(vectors.getProperty(name))
+    private val pw get() = "correct horse battery staple".toCharArray()
+
+    @Test fun opensIndependentVersion2VectorWithItsKeyFile() {
+        val kf = com.patronhubdevs.phv.crypto.KeePassKeyFile.key(v("c.keyfile"))
+        assertArrayEquals(v("c.keyfile_key"), kf)
+        val opened = PhvReader.open(v("c.file"), pw, keyFileKey = kf)
+        assertArrayEquals(v("c.payload"), opened.payload)
+        assertTrue(opened.header.requiresKeyFile)
+        assertEquals(2, opened.header.formatVersion)
+    }
+
+    @Test fun version2WithoutOrWithWrongKeyFileIsRejected() {
+        assertThrows<PhvException.KeyFileRequired> { PhvReader.open(v("c.file"), pw) }
+        val wrong = v("c.keyfile_key").also { it[0] = (it[0].toInt() xor 1).toByte() }
+        assertThrows<PhvException.WrongPasswordOrCorruptKeySlot> { PhvReader.open(v("c.file"), pw, keyFileKey = wrong) }
+        assertThrows<PhvException.WrongPasswordOrCorruptKeySlot> {
+            PhvReader.open(v("c.file"), "wrong".toCharArray(), keyFileKey = com.patronhubdevs.phv.crypto.KeePassKeyFile.key(v("c.keyfile")))
+        }
+    }
+
+    @Test fun keyFileFlagCannotBeStripped() {
+        // Turning a v2 file into a v1 header (version 1, flags 0) must not open without the key file.
+        val f = v("c.file"); f[9] = 1; f[15] = 0
+        assertThrows<PhvException> { PhvReader.open(f, pw) }
+    }
+
+    @Test fun writerProducesVersion2OnlyWithKeyFile() {
+        val kf = ByteArray(32) { 7 }
+        val withKey = PhvWriter.create(pw, FAST, TYPE, VAULT_ID, "x".toByteArray(), keyFileKey = kf)
+        assertEquals(2, withKey.header.formatVersion); assertTrue(withKey.header.requiresKeyFile)
+        assertArrayEquals("x".toByteArray(), PhvReader.open(withKey.bytes, pw, keyFileKey = kf).payload)
+        val without = PhvWriter.create(pw, FAST, TYPE, VAULT_ID, "x".toByteArray())
+        assertEquals(1, without.header.formatVersion); assertFalse(without.header.requiresKeyFile)
+        assertArrayEquals("x".toByteArray(), PhvReader.open(without.bytes, pw, keyFileKey = kf).payload)   // ignored
+        // Re-sealing keeps the key slot, so the key file stays required.
+        val resealed = PhvWriter.reseal(withKey.header, withKey.dek, "y".toByteArray())
+        assertThrows<PhvException.KeyFileRequired> { PhvReader.open(resealed, pw) }
     }
 }

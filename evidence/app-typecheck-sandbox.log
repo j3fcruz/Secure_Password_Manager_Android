@@ -1,0 +1,12 @@
+# Type-check of the :app sources, 2026-11-17T23:19:17Z
+# kotlinc 2.0.21 against the real android.jar (API 35) and HAND-WRITTEN signature stubs for AndroidX, Compose,
+# Navigation, Room, Biometric and coroutines. This shows the Kotlin is internally consistent and uses the
+# platform API correctly. It does NOT show the AndroidX/Compose calls match the real libraries, and it is not a build.
+app/src/main/kotlin/com/patronhubdevs/phspm/autofill/AutofillAuthActivity.kt:92:66: warning: 'fun setValue(p0: AutofillId, p1: AutofillValue?): Dataset.Builder' is deprecated. Deprecated in Java.
+        form.usernameId?.let { if (login.isNotEmpty()) { builder.setValue(it, AutofillValue.forText(login)); any = true } }
+                                                                 ^^^^^^^^
+app/src/main/kotlin/com/patronhubdevs/phspm/autofill/AutofillAuthActivity.kt:93:75: warning: 'fun setValue(p0: AutofillId, p1: AutofillValue?): Dataset.Builder' is deprecated. Deprecated in Java.
+        form.passwordId?.let { if (entry.password.isNotEmpty()) { builder.setValue(it, AutofillValue.forText(entry.password)); any = true } }
+                                                                          ^^^^^^^^
+kotlinc exit: 0
+class files produced: 258

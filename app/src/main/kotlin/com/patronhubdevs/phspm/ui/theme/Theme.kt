@@ -9,7 +9,7 @@ import androidx.compose.ui.graphics.Color
 import com.patronhubdevs.phspm.storage.ThemeMode
 
 private val LightColors = lightColorScheme(
-    primary = Color(0xFF0B3D91),
+    primary = Color(0xFF1D4ED8),
     onPrimary = Color.White,
     primaryContainer = Color(0xFFD7E3FF),
     onPrimaryContainer = Color(0xFF001A43),
@@ -18,7 +18,7 @@ private val LightColors = lightColorScheme(
     secondaryContainer = Color(0xFFDCE9FB),
     onSecondaryContainer = Color(0xFF0A2A52),
     tertiary = Color(0xFF00695C),
-    background = Color(0xFFF5F8FD),
+    background = Color(0xFFF4F7FB),
     onBackground = Color(0xFF111A28),
     surface = Color(0xFFFFFFFF),
     onSurface = Color(0xFF111A28),
@@ -28,18 +28,18 @@ private val LightColors = lightColorScheme(
 )
 
 private val DarkColors = darkColorScheme(
-    primary = Color(0xFF9CC2FF),
-    onPrimary = Color(0xFF002E6B),
-    primaryContainer = Color(0xFF0B3D91),
+    primary = Color(0xFF3B6EF0),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFF1B2F66),
     onPrimaryContainer = Color(0xFFD7E3FF),
     secondary = Color(0xFF8FB8F2),
     onSecondary = Color(0xFF07305F),
     secondaryContainer = Color(0xFF173A66),
     onSecondaryContainer = Color(0xFFD5E4FA),
     tertiary = Color(0xFF7FD6C8),
-    background = Color(0xFF0A1220),
+    background = Color(0xFF0A1020),
     onBackground = Color(0xFFE3E9F3),
-    surface = Color(0xFF111B2D),
+    surface = Color(0xFF111A30),
     onSurface = Color(0xFFE3E9F3),
     surfaceVariant = Color(0xFF1C2A42),
     onSurfaceVariant = Color(0xFFB7C4DA),

@@ -1,4 +1,4 @@
-# PatronHubDevs Vault (PHV) — File Format Specification, version 1
+# PatronHubDevs Vault (PHV) — File Format Specification, versions 1 and 2
 
 Status: normative. Owner: PatronHubDevs. File extension: `.phvault`. Format identifier: `PHV`.
 
@@ -16,11 +16,11 @@ key and is authenticated in full; the ciphertext holds an application-defined pa
 | Offset | Size | Field | Value / rule |
 |---:|---:|---|---|
 | 0 | 8 | magic | `89 50 48 56 0D 0A 1A 0A` (`\x89PHV\r\n\x1A\n`) |
-| 8 | 2 | format_version | `1` |
+| 8 | 2 | format_version | `1`, or `2` when a key file is required |
 | 10 | 2 | header_length | `160` in version 1 |
 | 12 | 1 | kdf_id | `1` = Argon2id, version 1.3 (0x13) |
 | 13 | 1 | aead_id | `1` = AES-256-GCM, 96-bit nonce, 128-bit tag |
-| 14 | 2 | flags | `0`; any other value MUST be rejected |
+| 14 | 2 | flags | version 1: `0`; version 2: `0x0001` (KEY_FILE). Anything else MUST be rejected |
 | 16 | 4 | kdf_memory_kib | Argon2 memory in KiB, 19 456 … 1 048 576 |
 | 20 | 4 | kdf_iterations | Argon2 passes, 2 … 64 |
 | 24 | 4 | kdf_parallelism | Argon2 lanes, 1 … 16 |
@@ -44,10 +44,17 @@ header is exactly 160 bytes.
 password_bytes = UTF-8( NFC( master password ) )
 master         = Argon2id(password_bytes, kdf_salt, m = kdf_memory_kib, t = kdf_iterations,
                           p = kdf_parallelism, version = 0x13, output = 32 bytes)
-KEK            = HKDF-SHA-256(ikm = master, salt = kdf_salt, info = "PHV1 key-encryption-key", L = 32)
+KEK (v1)       = HKDF-SHA-256(ikm = master, salt = kdf_salt, info = "PHV1 key-encryption-key", L = 32)
+KEK (v2)       = HKDF-SHA-256(ikm = master || K_file, salt = kdf_salt, info = "PHV2 key-encryption-key", L = 32)
 DEK            = 32 random bytes
 payload_key    = HKDF-SHA-256(ikm = DEK, salt = none, info = "PHV1 payload-encryption-key", L = 32)
 ```
+
+`K_file` is the 32-byte key a KeePass-compatible key file stands for, computed exactly as KeePass 2.x does: XML
+version 2.0 → hex `Data` (its `Hash` attribute, the first 4 bytes of SHA-256 of the key, MUST match); XML version 1.0
+→ base64 `Data`; a 32-byte file → the file; a 64-character hexadecimal file → decoded; any other file → SHA-256 of
+the file. Because the version and flags are inside the authenticated range `[0, 80)`, the key-file requirement
+cannot be removed from a file without failing authentication.
 
 The `info` strings are ASCII without a terminator. "salt = none" is the RFC 5869 default (HashLen zero bytes).
 
@@ -70,12 +77,13 @@ step 12 has passed.
 1. File size > limit → `ResourceLimitExceeded`.
 2. The first `min(size, 8)` bytes differ from the magic → `InvalidSignature`.
 3. Size < 12 → `Truncated`.
-4. `format_version` = 0 → `MalformedHeader`; any other value than 1 → `UnsupportedVersion`. A reader MUST NOT
+4. `format_version` = 0 → `MalformedHeader`; any other value than 1 or 2 → `UnsupportedVersion`. A reader MUST NOT
    attempt to interpret an unknown version.
 5. `header_length` ≠ 160 → `MalformedHeader`.
 6. Size < 160 → `Truncated`.
 7. `kdf_id` ≠ 1 or `aead_id` ≠ 1 → `UnsupportedAlgorithm`.
-8. `flags` ≠ 0 → `MalformedHeader`.
+8. `flags` not equal to the value required for the version → `MalformedHeader`.
+   Version 2 without a key file → `KeyFileRequired` (before any key derivation).
 9. KDF parameters outside the ranges of section 2 → `InvalidKdfParameters`; above the reader's local memory
    limit → `ResourceLimitExceeded`.
 10. `content_type` = 0 → `MalformedHeader`.

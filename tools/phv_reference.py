@@ -7,7 +7,7 @@ is evidence that both follow the specification.
 
   pip install argon2-cffi cryptography cbor2
   python3 tools/phv_reference.py vectors     # regenerate the test-vector resource files
-  python3 tools/phv_reference.py open FILE   # decrypt a .phvault (asks for the password) and print the CBOR
+  python3 tools/phv_reference.py open FILE [KEYFILE]   # decrypt a .phvault (asks for the password)
 
 ALL KEYS, SALTS AND NONCES BELOW ARE TEST-ONLY FIXTURES. Never use them for a real vault.
 """
@@ -21,26 +21,52 @@ MAGIC = bytes([0x89, 0x50, 0x48, 0x56, 0x0D, 0x0A, 0x1A, 0x0A])
 HEADER_LEN = 160
 INFO_KEK = b"PHV1 key-encryption-key"
 INFO_PAYLOAD = b"PHV1 payload-encryption-key"
+INFO_KEK_V2 = b"PHV2 key-encryption-key"
+
+
+def keyfile_key(data):
+    """KeePass 2.x key-file rules (XML 2.0 / 1.0, 32 raw bytes, 64 hex characters, otherwise SHA-256)."""
+    import base64, hashlib, re
+    text = data.decode("utf-8", "ignore")
+    if "<KeyFile>" in text:
+        version = re.search(r"<Version>([^<]*)</Version>", text).group(1).strip()
+        m = re.search(r"<Data(?:\s+Hash=\"([0-9A-Fa-f]*)\")?\s*>([^<]*)</Data>", text)
+        if version.startswith("2.0"):
+            key = bytes.fromhex("".join(m.group(2).split()))
+            if m.group(1):
+                assert hashlib.sha256(key).digest()[:4].hex().upper() == m.group(1).upper(), "key file check value"
+            return key
+        if version.startswith("1.0"):
+            return base64.b64decode(m.group(2).strip())
+        raise ValueError("unknown key file version")
+    if len(data) == 32:
+        return data
+    if len(data) == 64 and all(c in b"0123456789abcdefABCDEF" for c in data):
+        return bytes.fromhex(data.decode())
+    return hashlib.sha256(data).digest()
 
 
 def hkdf(ikm, salt, info):
     return HKDF(algorithm=hashes.SHA256(), length=32, salt=salt, info=info).derive(ikm)
 
 
-def kek_from_password(password, salt, m, t, p):
+def kek_from_password(password, salt, m, t, p, kf=None):
     pw = unicodedata.normalize("NFC", password).encode("utf-8")
     master = hash_secret_raw(pw, salt, time_cost=t, memory_cost=m, parallelism=p, hash_len=32, type=Type.ID, version=19)
-    return master, hkdf(master, salt, INFO_KEK)
+    if kf is None:
+        return master, hkdf(master, salt, INFO_KEK)
+    return master, hkdf(master + kf, salt, INFO_KEK_V2)
 
 
-def header_prefix(m, t, p, content_type, vault_id, salt):
-    return (MAGIC + struct.pack(">HHBBH", 1, HEADER_LEN, 1, 1, 0) + struct.pack(">IIII", m, t, p, content_type)
+def header_prefix(m, t, p, content_type, vault_id, salt, kf=None):
+    version, flags = (2, 1) if kf is not None else (1, 0)
+    return (MAGIC + struct.pack(">HHBBH", version, HEADER_LEN, 1, 1, flags) + struct.pack(">IIII", m, t, p, content_type)
             + vault_id + salt)
 
 
-def write(password, m, t, p, content_type, vault_id, dek, salt, wrap_nonce, payload_nonce, payload):
-    master, kek = kek_from_password(password, salt, m, t, p)
-    prefix = header_prefix(m, t, p, content_type, vault_id, salt)
+def write(password, m, t, p, content_type, vault_id, dek, salt, wrap_nonce, payload_nonce, payload, kf=None):
+    master, kek = kek_from_password(password, salt, m, t, p, kf)
+    prefix = header_prefix(m, t, p, content_type, vault_id, salt, kf)
     assert len(prefix) == 80
     wrapped = AESGCM(kek).encrypt(wrap_nonce, dek, prefix)
     header = prefix + wrap_nonce + wrapped + payload_nonce + struct.pack(">Q", len(payload) + 16)
@@ -49,15 +75,19 @@ def write(password, m, t, p, content_type, vault_id, dek, salt, wrap_nonce, payl
     return header + AESGCM(payload_key).encrypt(payload_nonce, payload, header), master, kek, payload_key
 
 
-def open_file(data, password):
+def open_file(data, password, kf=None):
     assert data[:8] == MAGIC, "bad magic"
     version, hlen, kdf, aead, flags = struct.unpack(">HHBBH", data[8:16])
-    assert (version, hlen, kdf, aead, flags) == (1, HEADER_LEN, 1, 1, 0), "unsupported header"
+    assert (version, flags) in ((1, 0), (2, 1)) and (hlen, kdf, aead) == (HEADER_LEN, 1, 1), "unsupported header"
+    if version == 2:
+        assert kf is not None, "this vault needs its key file"
+    else:
+        kf = None
     m, t, p, _content = struct.unpack(">IIII", data[16:32])
     salt, wrap_nonce, wrapped, payload_nonce = data[48:80], data[80:92], data[92:140], data[140:152]
     (ct_len,) = struct.unpack(">Q", data[152:160])
     assert len(data) == HEADER_LEN + ct_len, "length mismatch"
-    _, kek = kek_from_password(password, salt, m, t, p)
+    _, kek = kek_from_password(password, salt, m, t, p, kf)
     dek = AESGCM(kek).decrypt(wrap_nonce, wrapped, data[:80])
     return AESGCM(hkdf(dek, None, INFO_PAYLOAD)).decrypt(payload_nonce, data[160:], data[:160])
 
@@ -116,6 +146,21 @@ def vectors(root):
                   (f"{name}.payload_nonce", pn.hex()), (f"{name}.payload", payload.hex()),
                   (f"{name}.argon2_output", master.hex()), (f"{name}.kek", kek.hex()),
                   (f"{name}.payload_key", pk.hex()), (f"{name}.file", data.hex())]
+    # Vector C: PHV version 2 with a KeePass-compatible XML 2.0 key file (TEST-ONLY key bytes).
+    kf_bytes = seq(0x60, 32)
+    import hashlib
+    hexkey = kf_bytes.hex().upper()
+    groups = [hexkey[i:i + 8] for i in range(0, 64, 8)]
+    keyx = ('<?xml version="1.0" encoding="utf-8"?>\n<KeyFile>\n\t<Meta>\n\t\t<Version>2.0</Version>\n\t</Meta>\n\t<Key>\n'
+            f'\t\t<Data Hash="{hashlib.sha256(kf_bytes).digest()[:4].hex().upper()}">\n'
+            f'\t\t\t{" ".join(groups[:4])}\n\t\t\t{" ".join(groups[4:])}\n\t\t</Data>\n\t</Key>\n</KeyFile>\n').encode()
+    kf = keyfile_key(keyx)
+    assert kf == kf_bytes
+    vault_id, dek, salt, wn, pn = seq(0x10, 16), seq(0xA0, 32), seq(0x40, 32), seq(0x01, 12), seq(0x81, 12)
+    payload = b"PHV v2 key-file payload"
+    data, master, kek, pk = write("correct horse battery staple", 19456, 2, 1, 0x50485350, vault_id, dek, salt, wn, pn, payload, kf)
+    assert open_file(data, "correct horse battery staple", kf) == payload
+    items += [("c.keyfile", keyx.hex()), ("c.keyfile_key", kf.hex()), ("c.kek", kek.hex()), ("c.payload", payload.hex()), ("c.file", data.hex())]
     props(root / "core-vault/src/test/resources/phv_v1_vectors.properties", items)
     # Primitive cross-checks for core-crypto.
     key, nonce, aad, pt = seq(0, 32), seq(0x20, 12), b"associated", b"plaintext for AES-256-GCM cross-check"
@@ -135,9 +180,10 @@ if __name__ == "__main__":
     here = pathlib.Path(__file__).resolve().parent.parent
     if len(sys.argv) >= 2 and sys.argv[1] == "vectors":
         vectors(here)
-    elif len(sys.argv) == 3 and sys.argv[1] == "open":
+    elif len(sys.argv) in (3, 4) and sys.argv[1] == "open":
         import cbor2, pprint
-        plain = open_file(pathlib.Path(sys.argv[2]).read_bytes(), getpass.getpass("Master password: "))
+        kf = keyfile_key(pathlib.Path(sys.argv[3]).read_bytes()) if len(sys.argv) == 4 else None
+        plain = open_file(pathlib.Path(sys.argv[2]).read_bytes(), getpass.getpass("Master password: "), kf)
         try:
             pprint.pprint(cbor2.loads(plain))
         except Exception:

@@ -19,9 +19,12 @@ class ImportEntryPointTest {
     private fun count(text: String, needle: String) = text.windowed(needle.length) { it }.count { it == needle }
     private fun total(needle: String) = sources.values.sumOf { count(it.toString(), needle) }
 
-    @Test fun exactlyOneDocumentPickerOwnedByTheActivityLevelComposable() {
-        assertEquals(1, total("ActivityResultContracts.OpenDocument()"))
-        assertTrue(sources.getValue("PhspmRoot.kt").contains("ActivityResultContracts.OpenDocument()"))
+    @Test fun documentPickersAreOwnedOnlyByTheActivityLevelComposable() {
+        // One picker for the vault file to import and one for key files, both in PhspmRoot.
+        assertEquals("2 vault pickers in PhspmRoot + 1 release-manifest picker in About", 3, total("ActivityResultContracts.OpenDocument()"))
+        assertEquals(1, count(sources.getValue("ManifestImportSection.kt"), "ActivityResultContracts.OpenDocument()"))
+        assertEquals(2, count(sources.getValue("PhspmRoot.kt"), "ActivityResultContracts.OpenDocument()"))
+        assertEquals(1, total("rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument") - count(sources.getValue("PhspmRoot.kt"), "rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument"))
     }
 
     @Test fun importIsReachableOnlyFromSettingsAndFirstRun() {
@@ -39,7 +42,7 @@ class ImportEntryPointTest {
         assertEquals("one call into the session import", 1, total("c.session.importVault("))
         // No cryptography or persistence in screens.
         for ((name, text) in sources.filter { it.key.endsWith("Screens.kt") || it.key == "PhspmRoot.kt" }) {
-            for (forbidden in listOf("PhvReader", "PhvWriter", "VaultCodec", "registry.", "VaultFileStore")) {
+            for (forbidden in listOf("PhvReader", "PhvWriter", "VaultCodec", "registry.", "VaultFileStore", "KdbxConverter", "KeePassKeyFile")) {
                 assertFalse("$name uses $forbidden", text.contains(forbidden))
             }
         }
